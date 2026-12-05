@@ -3,7 +3,8 @@
 //! Run is pressed, and its result stays tied to that compiled problem (shown as out of date after later edits).
 
 use crate::{num, plots};
-use calib_core::{Compiled, Effort, FitEvent, FitJob, FitSummary, Issue, Level, ModelInfo, ParamKind, Project, Step, Verdict, VerdictKind};
+use calib_core::{BootResult, Compiled, Effort, FitEvent, FitJob, FitSummary, Issue, Level, ModelInfo, ParamKind, PredCurve, ProfileResult, Project, Quick,
+                 RunRecord, Step, Task, Verdict, VerdictKind};
 use elegance::{Accent, Button, ButtonSize, Checkbox, SegmentedControl, TabBar};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,42 +12,68 @@ use std::time::Duration;
 
 const TABS: [&str; 4] = ["Results", "Uncertainty", "Predict", "Runs"];
 
-struct FitResult {
-    compiled: Arc<Compiled>,
-    rev: u64,
-    summary: FitSummary,
-    verdicts: Result<Vec<Option<Verdict>>, String>,
+pub(crate) struct FitResult {
+    pub(crate) compiled: Arc<Compiled>,
+    pub(crate) rev: u64,
+    pub(crate) summary: FitSummary,
+    /// The quick (Fisher) verdicts, correlations and covariance.
+    pub(crate) quick: Result<Quick, String>,
     /// Each data set's share of the total error, in percent.
-    shares: Vec<(usize, f64)>,
+    pub(crate) shares: Vec<(usize, f64)>,
+    pub(crate) profiles: Option<ProfileResult>,
+    pub(crate) boot: Option<BootResult>,
+    pub(crate) seed: u64,
+    pub(crate) effort: usize,
 }
 
 impl FitResult {
-    fn value(&self, id: &str) -> Option<f64> {
+    pub(crate) fn value(&self, id: &str) -> Option<f64> {
         let k = self.compiled.free.iter().position(|f| f.id == id)?;
         Some(self.compiled.free[k].unscale(self.summary.theta[k]))
     }
-    fn verdict(&self, id: &str) -> Option<Verdict> {
+    /// The best verdict there is, and where it is from: the profile if one was run, else the quick one.
+    pub(crate) fn verdict_from(&self, id: &str) -> Option<(Verdict, &'static str)> {
         let k = self.compiled.free.iter().position(|f| f.id == id)?;
-        self.verdicts.as_ref().ok()?.get(k).copied().flatten()
+        if let Some(p) = self.profiles.as_ref().and_then(|p| p.params.iter().find(|q| q.free_index == k)) { return Some((p.verdict, "profile")); }
+        self.quick.as_ref().ok()?.verdicts.get(k).copied().flatten().map(|v| (v, "Fisher"))
     }
+}
+
+/// The Predict tab's choices and last result.
+#[derive(Default)]
+pub(crate) struct PredictState {
+    pub(crate) run: usize,
+    pub(crate) t_end: f64,
+    pub(crate) dose: Option<f64>,
+    pub(crate) use_boot: bool,
+    pub(crate) result: Option<Result<Vec<PredCurve>, String>>,
 }
 
 #[derive(Default)]
 pub struct FitWorkspace {
-    tab: usize,
+    pub(crate) tab: usize,
     filter: String,
     ticked_first: bool,
     job: Option<(FitJob, Arc<Compiled>)>,
     job_rev: u64,
+    job_effort: usize,
     live: Option<(Arc<Compiled>, Vec<f64>)>,
-    result: Option<FitResult>,
-    dataset: usize,
-    message: Option<String>,
+    pub(crate) result: Option<FitResult>,
+    pub(crate) dataset: usize,
+    pub(crate) message: Option<String>,
     note: Option<String>,
     seed: u64,
     range_edit: Option<String>,
     ranges_open: bool,
     ranges_factor: f64,
+    pub(crate) profile_task: Option<Task<ProfileResult>>,
+    pub(crate) boot_task: Option<Task<BootResult>>,
+    pub(crate) boot_n: usize,
+    pub(crate) boot_parametric: bool,
+    pub(crate) predict: PredictState,
+    pub(crate) show_corr: bool,
+    /// Runs ticked for comparison (indices into project.runs).
+    pub(crate) runs_sel: Vec<usize>,
 }
 
 impl FitWorkspace {
@@ -55,51 +82,82 @@ impl FitWorkspace {
 
     fn running(&self) -> bool { self.job.as_ref().is_some_and(|j| j.0.is_running()) }
 
-    fn poll(&mut self, ctx: &egui::Context) {
-        let Some((job, c)) = &mut self.job else { return };
-        let events = job.poll();
-        if job.is_running() { ctx.request_repaint_after(Duration::from_millis(100)); }
-        let c = c.clone();
-        for e in events {
-            match e {
-                FitEvent::Improved { theta, .. } => self.live = Some((c.clone(), theta)),
-                FitEvent::Finished(s) => {
-                    let verdicts = c.verdicts(&s.theta);
-                    let shares = c.error_share(&s.theta).unwrap_or_default();
-                    self.result = Some(FitResult { compiled: c.clone(), rev: self.job_rev, summary: s, verdicts, shares });
-                    self.live = None;
+    /// Collect what the fit, profile and bootstrap threads finished. Returns true if the project changed (a run
+    /// was recorded).
+    fn poll(&mut self, ctx: &egui::Context, project: &mut Project) -> bool {
+        let mut changed = false;
+        if let Some((job, c)) = &mut self.job {
+            let events = job.poll();
+            if job.is_running() { ctx.request_repaint_after(Duration::from_millis(100)); }
+            let c = c.clone();
+            for e in events {
+                match e {
+                    FitEvent::Improved { theta, .. } => self.live = Some((c.clone(), theta)),
+                    FitEvent::Finished(s) => {
+                        let quick = c.quick(&s.theta);
+                        let shares = c.error_share(&s.theta).unwrap_or_default();
+                        project.runs.push(RunRecord {
+                            when: calib_core::project::now_utc(), effort: Effort::ALL[self.job_effort.min(2)].label().into(), seed: self.seed,
+                            objective: s.nllh, found_by: format!("{} of {} starts", s.n_at_best, s.objectives.len()),
+                            values: c.free.iter().enumerate().map(|(k, f)| (f.id.clone(), f.label.clone(), f.unscale(s.theta[k]))).collect(),
+                        });
+                        changed = true;
+                        self.result = Some(FitResult { compiled: c.clone(), rev: self.job_rev, summary: s, quick, shares, profiles: None, boot: None,
+                                                       seed: self.seed, effort: self.job_effort });
+                        self.predict.result = None;
+                        self.live = None;
+                    }
+                    FitEvent::Failed(m) => { self.message = Some(m); self.live = None; }
                 }
-                FitEvent::Failed(m) => { self.message = Some(m); self.live = None; }
             }
         }
+        if let Some(t) = &mut self.profile_task {
+            if t.is_running() { ctx.request_repaint_after(Duration::from_millis(150)); }
+            match t.take() {
+                Some(Ok(p)) => { if let Some(r) = &mut self.result { r.profiles = Some(p); } }
+                Some(Err(e)) => self.message = Some(format!("Profiles: {e}")),
+                None => {}
+            }
+        }
+        if let Some(t) = &mut self.boot_task {
+            if t.is_running() { ctx.request_repaint_after(Duration::from_millis(150)); }
+            match t.take() {
+                Some(Ok(b)) => { if let Some(r) = &mut self.result { r.boot = Some(b); } }
+                Some(Err(e)) => self.message = Some(format!("Bootstrap: {e}")),
+                None => {}
+            }
+        }
+        changed
     }
 
     /// Returns true if the project changed.
     pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, compiled: Option<Result<Arc<Compiled>, String>>,
                 rev: u64, issues: &[Issue]) -> bool {
-        self.poll(ui.ctx());
+        let mut changed = self.poll(ui.ctx(), project);
         if self.ranges_factor == 0.0 { self.ranges_factor = 100.0; }
-        let mut changed = false;
+        if self.boot_n == 0 { (self.boot_n, self.boot_parametric) = (200, true); }
         egui::Panel::left("calib_left").resizable(true).default_size(520.0).min_size(420.0).show(ui, |ui| {
-            egui::Panel::bottom("calib_params").resizable(true).default_size(380.0).min_size(240.0).show(ui, |ui| {
+            egui::Panel::bottom("calib_params").resizable(true).default_size(330.0).min_size(220.0).show(ui, |ui| {
                 changed = self.parameters(ui, project, info, compiled.clone(), rev, issues);
             });
-            egui::CentralPanel::default().show(ui, |ui| self.tabs(ui, project, rev));
+            egui::CentralPanel::default().show(ui, |ui| { changed |= self.tabs(ui, project, rev); });
         });
         egui::CentralPanel::default().show(ui, |ui| self.plots(ui, project, compiled));
         changed |= self.windows(ui.ctx(), project);
         changed
     }
 
-    fn tabs(&mut self, ui: &mut egui::Ui, project: &Project, rev: u64) {
+    fn tabs(&mut self, ui: &mut egui::Ui, project: &mut Project, rev: u64) -> bool {
         ui.add(TabBar::new(&mut self.tab, TABS));
         ui.add_space(8.0);
+        let mut changed = false;
         egui::ScrollArea::vertical().id_salt("calib_tab_scroll").show(ui, |ui| match self.tab {
             0 => self.results(ui, project, rev),
-            1 => { ui.weak("Profiles and bootstrap come in M3."); }
-            2 => { ui.weak("Predictions with uncertainty bands come in M3."); }
-            _ => { ui.weak("Run history comes in M3."); }
+            1 => self.uncertainty(ui, project),
+            2 => self.predict_tab(ui, project),
+            _ => { changed = self.runs_tab(ui, project); }
         });
+        changed
     }
 
     fn results(&mut self, ui: &mut egui::Ui, project: &Project, rev: u64) {
@@ -117,16 +175,16 @@ impl FitWorkspace {
         else { ui.colored_label(ui.visuals().warn_fg_color, format!("{found}. Try a more thorough fit.")); }
         if s.stopped { ui.weak(format!("Stopped after {} of {} starts.", s.objectives.len(), s.n_starts)); }
         ui.add_space(6.0);
-        if let Err(e) = &r.verdicts { ui.colored_label(ui.visuals().warn_fg_color, format!("No verdicts: {e}")); }
+        if let Err(e) = &r.quick { ui.colored_label(ui.visuals().warn_fg_color, format!("No quick verdicts: {e}")); }
         egui::Grid::new("calib_result_grid").striped(true).num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
             ui.strong("Parameter"); ui.strong("Estimate (95% interval)"); ui.strong("Verdict"); ui.end_row();
             for f in &r.compiled.free {
                 ui.label(&f.label);
                 let v = r.value(&f.id).unwrap_or(f64::NAN);
-                match r.verdict(&f.id) {
-                    Some(vd) => {
+                match r.verdict_from(&f.id) {
+                    Some((vd, from)) => {
                         ui.label(format!("{} ({} to {})", num(v), num(vd.lower), num(vd.upper)));
-                        verdict_label(ui, vd.kind);
+                        verdict_label(ui, vd.kind).on_hover_text(format!("From the {from}"));
                     }
                     None => { ui.label(num(v)); ui.weak(if f.kind == ParamKind::Noise { "noise level" } else { "-" }); }
                 }
@@ -147,6 +205,12 @@ impl FitWorkspace {
                 if *pct > 80.0 { ui.colored_label(ui.visuals().warn_fg_color, format!("{t} (dominates the fit)")); } else { ui.weak(t); }
             }
         }
+        self.correlation(ui);
+        if ui.add(Button::new("Save report...").size(ButtonSize::Small).outline()).on_hover_text("A one-page HTML report of this fit").clicked() {
+            self.save_report(project);
+        }
+        let Some(r) = &self.result else { return };
+        let s = &r.summary;
         ui.add_space(8.0);
         ui.weak("Final objective of each start, best first");
         let h = (ui.clip_rect().bottom() - ui.cursor().top() - 8.0).clamp(90.0, 160.0);
@@ -248,7 +312,7 @@ impl FitWorkspace {
                         Some(v) => { ui.label(num(v)); }
                         None => { ui.weak("-"); }
                     }
-                    match result.and_then(|r| r.verdict(&p.id)) { Some(v) => verdict_label(ui, v.kind), None => { ui.weak("-"); } }
+                    match result.and_then(|r| r.verdict_from(&p.id)) { Some((v, from)) => { verdict_label(ui, v.kind).on_hover_text(format!("From the {from}")); } None => { ui.weak("-"); } }
                     ui.end_row();
                 }
                 // generated noise levels: estimated whenever errors are estimated
@@ -292,7 +356,8 @@ impl FitWorkspace {
                         let wake = ui.ctx().clone();
                         let effort = Effort::ALL[project.effort.min(2)];
                         self.job = Some((FitJob::spawn(c.problem.clone(), c.start_theta(), effort, self.seed, move || wake.request_repaint()), c.clone()));
-                        self.job_rev = rev;
+                        (self.job_rev, self.job_effort) = (rev, project.effort);
+                        (self.profile_task, self.boot_task) = (None, None);
                     }
                 }
             }
@@ -313,6 +378,7 @@ impl FitWorkspace {
     }
 
     fn plots(&mut self, ui: &mut egui::Ui, project: &Project, compiled: Option<Result<Arc<Compiled>, String>>) {
+        if self.tab == 2 && self.prediction_plot(ui) { return; }
         // what to draw: the best so far while running, else the last fit, else the start values
         let (c, theta, what) = if let Some((c, th)) = &self.live { (c.clone(), th.clone(), "best fit so far") }
             else if let Some(r) = &self.result { (r.compiled.clone(), r.summary.theta.clone(), "best fit") }
@@ -388,11 +454,11 @@ impl FitWorkspace {
     }
 }
 
-fn verdict_label(ui: &mut egui::Ui, k: VerdictKind) {
+pub(crate) fn verdict_label(ui: &mut egui::Ui, k: VerdictKind) -> egui::Response {
     let c = match k {
         VerdictKind::Well => egui::Color32::from_rgb(0x3f, 0xb9, 0x50),
         VerdictKind::Poor | VerdictKind::LowerOnly | VerdictKind::UpperOnly => ui.visuals().warn_fg_color,
         VerdictKind::NotDetermined => ui.visuals().error_fg_color,
     };
-    ui.colored_label(c, k.label());
+    ui.colored_label(c, k.label())
 }

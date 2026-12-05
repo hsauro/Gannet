@@ -73,6 +73,31 @@ impl NoiseChoice {
     pub fn is_relative(self) -> bool { matches!(self, NoiseChoice::RelMean | NoiseChoice::RelMeanSquare | NoiseChoice::RelSd) }
 }
 
+/// How a Measured column relates to the model (level 4 beyond `Is`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Measure {
+    /// The value of the connected quantity.
+    #[default]
+    Is,
+    /// Proportional to it: a scale factor is estimated (arbitrary units: blots, fluorescence).
+    Scaled,
+    /// Proportional, plus a background: a scale factor and a background are estimated.
+    ScaledWithBackground,
+    /// Any expression of model quantities (sums, ratios, reporters).
+    Expression,
+}
+
+impl Measure {
+    pub fn label(self) -> &'static str {
+        match self {
+            Measure::Is => "exactly",
+            Measure::Scaled => "times a scale factor",
+            Measure::ScaledWithBackground => "times a scale factor, plus a background",
+            Measure::Expression => "as an expression...",
+        }
+    }
+}
+
 /// Something that differed in a run: a model quantity and its value, or unknown (estimated).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CondSetting {
@@ -155,6 +180,19 @@ pub struct Column {
     pub use_error_column: bool,
     #[serde(default)]
     pub noise: NoiseChoice,
+    /// Measured columns: how the column relates to the model.
+    #[serde(default)]
+    pub measure: Measure,
+    /// Measured columns with `Measure::Expression`: the expression over model quantities.
+    #[serde(default)]
+    pub expr: String,
+    /// Measured columns: the scale factor (and background) is shared with every data set that has a column of
+    /// this name, rather than its own.
+    #[serde(default)]
+    pub share_scale: bool,
+    /// Measured columns: the data are compared on a log10 scale (fold changes, log-normal data).
+    #[serde(default)]
+    pub log_data: bool,
     /// Input columns: the model quantity it sets ("" = not connected).
     #[serde(default)]
     pub sets: String,
@@ -170,6 +208,17 @@ fn yes() -> bool { true }
 fn one() -> f64 { 1.0 }
 
 impl Column {
+    /// The column is connected: to a quantity, or through an expression.
+    pub fn connected(&self) -> bool { if self.measure == Measure::Expression { !self.expr.trim().is_empty() } else { !self.target.is_empty() } }
+    /// What the column shows as its model side: the quantity (with its scale factor and background), or the expression.
+    pub fn model_side(&self) -> String {
+        match self.measure {
+            Measure::Is => self.target.clone(),
+            Measure::Scaled => format!("scale x {}", self.target),
+            Measure::ScaledWithBackground => format!("scale x {} + background", self.target),
+            Measure::Expression => self.expr.clone(),
+        }
+    }
     /// The error choice in effect, given whether the data set has an Error column for it.
     pub fn noise_in_effect(&self, has_error_column: bool) -> NoiseChoice {
         match self.noise {
@@ -257,7 +306,7 @@ impl Dataset {
             let values: Vec<Option<f64>> = raw.iter().map(|s| parse_number(s)).collect();
             let numeric = raw.iter().zip(&values).all(|(s, v)| v.is_some() || is_blank(s));
             Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto,
-                     sets: String::new(), factor: 1.0, guessed: false }
+                     measure: Measure::Is, expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false }
         }).collect();
         Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![],
                      start: StartChoice::ModelInitial, readout: ReadOut::EachTime, weight: 1.0 })

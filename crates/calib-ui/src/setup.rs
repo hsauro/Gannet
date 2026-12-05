@@ -5,7 +5,7 @@
 use crate::plots::{self, PlotSeries, XAxis};
 use crate::{Editor, level_color, num, series_color};
 use calib_core::data::{match_name, match_species};
-use calib_core::{Compiled, CondSetting, Dataset, GroupSetting, Issue, Level, ModelInfo, NoiseChoice, Project, ReadOut, Role, StartChoice, Step};
+use calib_core::{Compiled, CondSetting, Dataset, GroupSetting, Issue, Level, Measure, ModelInfo, NoiseChoice, Project, ReadOut, Role, StartChoice, Step};
 use elegance::{Button, ButtonSize, Checkbox};
 use std::sync::Arc;
 
@@ -443,20 +443,49 @@ fn measured_lines(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, species: &[Str
         any = true;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Column");
                 ui.colored_label(series_color(m, ui.visuals().dark_mode), egui::RichText::new(&c.name).strong());
                 ui.label("is");
-                let shown = if c.target.is_empty() { "(not connected)".to_string() } else { c.target.clone() };
-                let missing = c.target.is_empty() || !species.contains(&c.target);
-                let text = if missing { egui::RichText::new(shown).color(ui.visuals().error_fg_color) } else { egui::RichText::new(shown) };
-                egui::ComboBox::from_id_salt(("calib_target", sel, k)).selected_text(text).show_ui(ui, |ui| {
-                    let mut order = species.to_vec();
-                    // the closest names first
-                    order.sort_by_key(|s| (match_species(&c.name, std::slice::from_ref(s)).is_none(), s.to_ascii_lowercase()));
-                    for s in order { changed |= ui.selectable_value(&mut c.target, s.clone(), s).changed(); }
-                    changed |= ui.selectable_value(&mut c.target, String::new(), "(not connected)").changed();
+                if c.measure != Measure::Expression {
+                    let shown = if c.target.is_empty() { "(not connected)".to_string() } else { c.target.clone() };
+                    let missing = c.target.is_empty() || !species.contains(&c.target);
+                    let text = if missing { egui::RichText::new(shown).color(ui.visuals().error_fg_color) } else { egui::RichText::new(shown) };
+                    egui::ComboBox::from_id_salt(("calib_target", sel, k)).selected_text(text).show_ui(ui, |ui| {
+                        let mut order = species.to_vec();
+                        // the closest names first
+                        order.sort_by_key(|s| (match_species(&c.name, std::slice::from_ref(s)).is_none(), s.to_ascii_lowercase()));
+                        for s in order { changed |= ui.selectable_value(&mut c.target, s.clone(), s).changed(); }
+                        changed |= ui.selectable_value(&mut c.target, String::new(), "(not connected)").changed();
+                    });
+                }
+                egui::ComboBox::from_id_salt(("calib_measure", sel, k)).selected_text(c.measure.label()).show_ui(ui, |ui| {
+                    for mm in [Measure::Is, Measure::Scaled, Measure::ScaledWithBackground, Measure::Expression] {
+                        if ui.selectable_value(&mut c.measure, mm, mm.label()).changed() {
+                            changed = true;
+                            if mm == Measure::Expression && c.expr.trim().is_empty() { c.expr = c.target.clone(); }
+                        }
+                    }
                 });
+            });
+            if c.measure == Measure::Expression {
+                ui.horizontal(|ui| {
+                    ui.label("Expression");
+                    let r = ui.add(egui::TextEdit::singleline(&mut c.expr).code_editor().desired_width(260.0).hint_text("for example S1 + S2"));
+                    // compile only when the user is done typing
+                    if r.lost_focus() || (r.changed() && !r.has_focus()) { changed = true; }
+                    if r.changed() { ui.ctx().request_repaint(); }
+                });
+                ui.weak("Model quantities with + - * / ^ and functions such as exp, ln, log10. For example ppERK + pERK, or 2*R/(R + Rp).");
+            }
+            if matches!(c.measure, Measure::Scaled | Measure::ScaledWithBackground) {
+                let what = if c.measure == Measure::Scaled { "scale factor" } else { "scale factor and background" };
+                changed |= ui.add(Checkbox::new(&mut c.share_scale, format!("Share the {what} with every data set that has a column {}", c.name))).changed();
+                ui.weak(format!("Otherwise this data set has its own {what} (as each blot or plate is scaled differently). It appears in the parameter grid."));
+            }
+            egui::CollapsingHeader::new("More").id_salt(("calib_more", sel, k)).show(ui, |ui| {
+                changed |= ui.add(Checkbox::new(&mut c.log_data, "Compare on a log scale (fold changes, log-normal data)")).changed();
+                if c.log_data { ui.weak("Values at or below 0 are left out, and the errors are estimated on the log scale."); }
             });
             ui.horizontal(|ui| {
                 ui.label("Errors:");

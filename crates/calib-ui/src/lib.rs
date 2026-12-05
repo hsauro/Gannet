@@ -4,6 +4,7 @@
 //! workspace. The host supplies the model editor, so Hwacha can use its own.
 
 mod fit;
+mod fit_tabs;
 mod plots;
 mod setup;
 

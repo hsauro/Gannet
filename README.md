@@ -45,3 +45,13 @@ measurement-error choices (from a column, estimated constant / proportional /
 combined, relative to the data with a weight multiplier, robust); each data set's
 share of the total error; dose-response plots on a log axis. File > Open example:
 dose response shows these.
+
+M3 (level 4 and uncertainty): a column can be its quantity exactly, times a scale
+factor, times a scale factor plus a background (per data set or shared by column
+name), or an expression (S1 + S2); data can be compared on a log scale. Results
+gain correlation notes and the correlation matrix; Uncertainty runs profile
+likelihoods (their verdicts replace the quick ones) and the bootstrap (parametric
+or resampled, with histograms); Predict extends a run in time or to a new dose
+with a 95% band from the Fisher information or the bootstrap; Runs keeps every
+fit (saved with the project) to compare or reuse as start values; Save report
+writes a one-page HTML report with inline plots.

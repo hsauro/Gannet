@@ -1,0 +1,148 @@
+//! Beyond the quick (Fisher) verdicts: profile likelihoods, the bootstrap, and prediction bands for a run.
+
+use crate::compile::{Compiled, FreeParam, ParamKind, Verdict, VerdictKind};
+use roadrunner_nitro::fit::predict::{PredPoint, Prediction};
+use roadrunner_nitro::fit::trf::Status;
+use roadrunner_nitro::fit::{BootstrapOptions, End, Kind, ProfileOptions, Value, bootstrap, profile};
+
+/// The engine's progress callback: (done, total, best) -> cancel.
+pub type Progress<'a> = &'a (dyn Fn(usize, usize, f64) -> bool + Sync);
+
+/// One parameter's profile: (value in model units, objective above the optimum) and its verdict.
+#[derive(Clone, Debug)]
+pub struct ProfileView {
+    pub free_index: usize,
+    pub label: String,
+    pub points: Vec<[f64; 2]>,
+    pub verdict: Verdict,
+    /// Why each side ended, in words (when not by crossing the threshold).
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProfileResult {
+    /// The rise of the objective that ends a 95% interval.
+    pub threshold: f64,
+    pub params: Vec<ProfileView>,
+    /// A profile met a point better than the fit: (how much lower), so the fit was not at the optimum.
+    pub better: Option<f64>,
+}
+
+/// Profile likelihoods of the free parameters `which` (indices into `c.free`; empty: every non-noise one) from
+/// theta, a fit.
+pub fn profiles(c: &Compiled, theta: &[f64], which: &[usize], progress: Progress) -> Result<ProfileResult, String> {
+    let ks: Vec<usize> = if which.is_empty() { (0..c.free.len()).filter(|&k| c.free[k].kind == ParamKind::Model).collect() } else { which.to_vec() };
+    let o = ProfileOptions { params: ks, ..Default::default() };
+    let pr = profile(&c.problem, theta, &o, Some(progress))?;
+    let params = pr.params.iter().map(|pp| {
+        let f = &c.free[pp.index];
+        let points = pp.points.iter().map(|q| [f.unscale(q.value), q.nllh - pr.f_opt]).collect();
+        let (lb, ub) = (f.lower, f.upper);
+        let lo = pp.lower.map(|x| f.unscale(x));
+        let hi = pp.upper.map(|x| f.unscale(x));
+        let closed = |e: End| e == End::Threshold;
+        let kind = match (closed(pp.end_lower), closed(pp.end_upper)) {
+            (true, true) => match (lo, hi) { (Some(a), Some(b)) if f.log && b / a > 100.0 => VerdictKind::Poor, _ => VerdictKind::Well },
+            (true, false) => VerdictKind::LowerOnly,
+            (false, true) => VerdictKind::UpperOnly,
+            (false, false) => VerdictKind::NotDetermined,
+        };
+        let side = |e: End, which: &str| (!closed(e)).then(|| format!("{which}: {}", e.message()));
+        let notes: Vec<String> = [side(pp.end_lower, "lower side"), side(pp.end_upper, "upper side")].into_iter().flatten().collect();
+        ProfileView { free_index: pp.index, label: f.label.clone(), points, verdict: Verdict { kind, lower: lo.unwrap_or(lb), upper: hi.unwrap_or(ub) },
+                      note: (!notes.is_empty()).then(|| notes.join("; ")) }
+    }).collect();
+    Ok(ProfileResult { threshold: pr.threshold, params, better: pr.better.map(|b| pr.f_opt - b.0) })
+}
+
+/// One parameter's bootstrap: its replicate values (model units), 95% interval and median.
+#[derive(Clone, Debug)]
+pub struct BootView {
+    pub free_index: usize,
+    pub label: String,
+    pub values: Vec<f64>,
+    pub lower: f64,
+    pub upper: f64,
+    pub median: f64,
+    /// The fit is at a bound: the interval can look narrow although the data do not determine the parameter.
+    pub at_bound: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct BootResult {
+    pub params: Vec<BootView>,
+    pub n_used: usize,
+    pub n_failed: usize,
+    pub parametric: bool,
+    /// Every used replicate's free parameters (on their scales), members x free, for prediction bands.
+    pub thetas: Vec<f64>,
+}
+
+/// Bootstrap from theta: `n` replicates, parametric (data simulated from the fit) or nonparametric (data
+/// resampled).
+pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, parametric: bool, seed: u64, progress: Progress) -> Result<BootResult, String> {
+    let o = BootstrapOptions { kind: if parametric { Kind::Parametric } else { Kind::Nonparametric }, n, seed, ..Default::default() };
+    let b = bootstrap(&c.problem, theta, &o, Some(progress))?;
+    let used: Vec<&Vec<f64>> = b.replicates.iter().filter(|r| !matches!(r.status, Status::Failed | Status::MaxEval | Status::Cancelled) && r.nllh.is_finite())
+        .map(|r| &r.x).collect();
+    let params = c.free.iter().enumerate().filter(|(_, f)| f.kind == ParamKind::Model).map(|(k, f)| BootView {
+        free_index: k, label: f.label.clone(), values: used.iter().map(|x| f.unscale(x[k])).collect(),
+        lower: f.unscale(b.lower[k]), upper: f.unscale(b.upper[k]), median: f.unscale(b.median[k]), at_bound: b.at_bound[k],
+    }).collect();
+    Ok(BootResult { params, n_used: used.len(), n_failed: b.n_failed, parametric, thetas: used.iter().flat_map(|x| x.iter().copied()).collect() })
+}
+
+/// Where a prediction band comes from.
+pub enum Band<'a> {
+    /// Linearised, from a covariance of the free parameters (n x n, row-major, on their scales).
+    Linear(&'a [f64]),
+    /// Percentiles over an ensemble of parameter vectors (members x free, row-major).
+    Ensemble(&'a [f64]),
+}
+
+/// A predicted curve: per time, the value at theta and a 95% band.
+#[derive(Clone, Debug)]
+pub struct PredCurve { pub column: String, pub times: Vec<f64>, pub value: Vec<f64>, pub lower: Vec<f64>, pub upper: Vec<f64> }
+
+impl Compiled {
+    /// Predict run `run` (an index into `runs`) from 0 to `t_end`, optionally with its input set to `dose`, for
+    /// every measured column of its data set, with a 95% band.
+    pub fn predict(&self, run: usize, t_end: f64, dose: Option<f64>, theta: &[f64], band: Band) -> Result<Vec<PredCurve>, String> {
+        let r = self.runs.get(run).ok_or("no such run")?;
+        if !(t_end > 0.0) { return Err("The end time must be above 0.".into()); }
+        let mut ov = r.overrides.clone();
+        if let (Some(x), Some((_, target, factor, _))) = (dose, &r.input) {
+            match ov.iter_mut().find(|o| &o.0 == target) { Some(o) => o.1 = Value::Num(x * factor), None => ov.push((target.clone(), Value::Num(x * factor))) }
+        }
+        let id = "__predict".to_string();
+        let preeq = if r.start_own { id.clone() } else { r.preeq.clone() };
+        let times: Vec<f64> = (0..150).map(|k| t_end * k as f64 / 149.0).collect();
+        let points: Vec<PredPoint> = r.outputs.iter().flat_map(|(_, o)| times.iter().map(|&t| PredPoint { condition: id.clone(), preeq: preeq.clone(), output: o.clone(), time: t })).collect();
+        let pred = Prediction::new(&self.def, &[(id.clone(), ov)], &points, 1e-8, 1e-12)?;
+        let n = times.len();
+        let (mid, lo, hi): (Vec<f64>, Vec<f64>, Vec<f64>) = match band {
+            Band::Linear(cov) => {
+                let b = pred.linear(theta, cov, 0.95)?;
+                (b.iter().map(|x| x[0]).collect(), b.iter().map(|x| x[2]).collect(), b.iter().map(|x| x[3]).collect())
+            }
+            Band::Ensemble(thetas) => {
+                let v = pred.values(theta)?;
+                let (b, _) = pred.ensemble(thetas, 0.95)?;
+                (v, b.iter().map(|x| x[1]).collect(), b.iter().map(|x| x[2]).collect())
+            }
+        };
+        Ok(r.outputs.iter().enumerate().map(|(k, (col, _))| PredCurve {
+            column: col.clone(), times: times.clone(),
+            value: mid[k * n..(k + 1) * n].to_vec(), lower: lo[k * n..(k + 1) * n].to_vec(), upper: hi[k * n..(k + 1) * n].to_vec(),
+        }).collect())
+    }
+
+    /// A short name for a run, for the Predict tab: "<data set>" or "<data set>: <run>".
+    pub fn run_name(&self, run: usize, dataset_names: &[String]) -> String {
+        let r = &self.runs[run];
+        let d = dataset_names.get(r.dataset).map_or("?", String::as_str);
+        if r.label.is_empty() { d.to_string() } else { format!("{d}: {}", r.label) }
+    }
+
+    pub fn free_param(&self, k: usize) -> &FreeParam { &self.free[k] }
+}

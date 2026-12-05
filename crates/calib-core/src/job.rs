@@ -161,3 +161,47 @@ fn run(p: &Problem, x0: Vec<f64>, effort: Effort, seed: u64, progress: &Progress
         elapsed: t0.elapsed(),
     })
 }
+
+/// Any long engine call (profiles, bootstrap) on a background thread, with the same progress counters as a fit:
+/// `starts_done` / `starts_total` count the steps (walks, replicates), `best` the lowest objective seen.
+pub struct Task<T> {
+    pub progress: Arc<Progress>,
+    result: Receiver<Result<T, String>>,
+    started: Instant,
+    finished: Option<Duration>,
+}
+
+impl<T: Send + 'static> Task<T> {
+    /// Run `f` on a thread. `f` gets the counters and an engine progress callback that fills them, wakes the UI
+    /// and returns the cancel flag.
+    pub fn spawn(f: impl FnOnce(&(dyn Fn(usize, usize, f64) -> bool + Sync)) -> Result<T, String> + Send + 'static,
+                 wake: impl Fn() + Send + Sync + 'static) -> Task<T> {
+        let progress = Arc::new(Progress { best_bits: AtomicU64::new(f64::INFINITY.to_bits()), ..Default::default() });
+        let (tx, result) = channel();
+        let p = progress.clone();
+        std::thread::spawn(move || {
+            let cb = |done: usize, total: usize, best: f64| {
+                p.starts_done.store(done, Ordering::Relaxed);
+                p.starts_total.store(total, Ordering::Relaxed);
+                p.offer(best);
+                wake();
+                p.cancel.load(Ordering::Relaxed)
+            };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&cb))).unwrap_or_else(|_| Err("The engine stopped unexpectedly.".into()));
+            let _ = tx.send(r);
+            wake();
+        });
+        Task { progress, result, started: Instant::now(), finished: None }
+    }
+
+    pub fn cancel(&self) { self.progress.cancel.store(true, Ordering::Relaxed) }
+    pub fn is_cancelled(&self) -> bool { self.progress.cancel.load(Ordering::Relaxed) }
+    /// The result once finished (taken; None while running or after it was taken).
+    pub fn take(&mut self) -> Option<Result<T, String>> {
+        let r = self.result.try_recv().ok();
+        if r.is_some() { self.finished = Some(self.started.elapsed()); }
+        r
+    }
+    pub fn is_running(&self) -> bool { self.finished.is_none() }
+    pub fn elapsed(&self) -> Duration { self.finished.unwrap_or_else(|| self.started.elapsed()) }
+}

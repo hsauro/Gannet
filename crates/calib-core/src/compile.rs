@@ -6,9 +6,9 @@
 //! (later ones win). Identical conditions are merged, also across data sets, so they share one simulation and the
 //! user never names a condition.
 
-use crate::data::{CondSetting, Dataset, NoiseChoice, ReadOut, Role, StartChoice};
+use crate::data::{CondSetting, Dataset, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 use crate::model::ModelInfo;
-use crate::project::{Project, unknown_id};
+use crate::project::{Project, scale_ids, unknown_id};
 use roadrunner_nitro::fit::predict::{PredPoint, Prediction};
 use roadrunner_nitro::fit::{Measurement, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value, fisher};
 use std::collections::HashMap;
@@ -77,10 +77,20 @@ pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> 
             }
         }
         for c in d.measured() {
-            if c.target.is_empty() {
+            if c.measure == Measure::Expression {
+                if c.expr.trim().is_empty() { out.push(issue(Step::Connect, Level::Error, format!("{n}: column {} has an empty expression.", c.name))); }
+            } else if c.target.is_empty() {
                 out.push(issue(Step::Connect, Level::Error, format!("{n}: column {} is not connected to the model.", c.name)));
             } else if have_model && !species.contains(&c.target) {
                 out.push(issue(Step::Connect, Level::Error, format!("{n}: column {} is connected to {}, which is not in the model.", c.name, c.target)));
+            }
+            if c.log_data {
+                let bad = c.values.iter().flatten().filter(|v| !(**v > 0.0)).count();
+                if bad > 0 { out.push(issue(Step::Connect, Level::Warning, format!("{n}: {bad} values of {} are 0 or below and cannot be compared on a log scale; they are left out.", c.name))); }
+                if !matches!(c.noise, NoiseChoice::Auto | NoiseChoice::Constant | NoiseChoice::Robust) {
+                    out.push(issue(Step::Connect, Level::Note, format!("{n}: on a log scale the errors of {} are estimated by the program.", c.name)));
+                }
+                continue;
             }
             let errc = d.error_column(&c.name);
             match c.noise_in_effect(errc.is_some()) {
@@ -112,7 +122,7 @@ pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> 
 struct Run {
     label: String,
     rows: Vec<usize>,
-    overrides: Vec<(String, Value)>,
+    pub(crate) overrides: Vec<(String, Value)>,
     /// The conditions with every input at 0 (the "at rest" start).
     baseline: Vec<(String, Value)>,
     /// The first input's value as written (the dose axis).
@@ -208,7 +218,12 @@ impl FreeParam {
 pub struct Series {
     pub dataset: usize,
     pub column: String,
+    /// The model side, as shown ("S1", "scale x pERK", an expression).
     pub target: String,
+    /// The observable the model curve draws.
+    pub output: String,
+    /// The column has a scale factor or an expression (no unit check).
+    pub free_scale: bool,
     /// The run, as the plots name it ("EGF_ngml 10, wt"; empty for a single run).
     pub run: String,
     /// The run's Group label ("" if none).
@@ -229,8 +244,25 @@ pub struct Axis { pub label: String, pub log: bool }
 struct CurveItem { target: String, run: String, xs: Vec<f64> }
 struct Curves { dataset: usize, items: Vec<CurveItem>, pred: Prediction }
 
+/// A run of a data set, kept for predictions.
+#[derive(Clone, Debug)]
+pub struct RunInfo {
+    pub dataset: usize,
+    /// As the plots name it ("" for a data set's single run).
+    pub label: String,
+    pub(crate) overrides: Vec<(String, Value)>,
+    pub(crate) preeq: String,
+    pub(crate) start_own: bool,
+    /// The first Input column: its name, the quantity it sets, its unit factor, and this run's value.
+    pub input: Option<(String, String, f64, f64)>,
+    /// The observables (curves) of the data set's measured columns: (column name, observable id).
+    pub outputs: Vec<(String, String)>,
+}
+
 pub struct Compiled {
     pub def: ProblemDef,
+    /// Every run of every data set in the fit.
+    pub runs: Vec<RunInfo>,
     pub problem: Arc<Problem>,
     pub free: Vec<FreeParam>,
     pub series: Vec<Series>,
@@ -285,6 +317,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
     let mut observables: Vec<ObservableDef> = vec![];
     let mut measurements: Vec<Measurement> = vec![];
     let mut dataset_runs: Vec<(usize, Vec<(Run, String, String)>)> = vec![];
+    let mut exprs: Vec<String> = vec![];
 
     for (i, d) in project.enabled() {
         let tcol = d.time_column();
@@ -309,37 +342,62 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
         axes.insert(i, Axis { label: if x_dose { first_input.clone().unwrap_or_else(|| "run".into()) } else { "time".into() }, log });
 
         for c in d.measured() {
-            if c.target.is_empty() { return Err(format!("{}: column {} is not connected", d.name, c.name)); }
+            if !c.connected() { return Err(format!("{}: column {} is not connected", d.name, c.name)); }
             let errc = d.error_column(&c.name);
-            let choice = c.noise_in_effect(errc.is_some());
-            let t = &c.target;
-            let m = data_scale(project, t);
-            // the observable for this (quantity, error choice): its id and noise
+            // on a log scale the error is estimated in log units (an error column or relative errors do not apply)
+            let choice = match (c.log_data, c.noise_in_effect(errc.is_some())) { (true, NoiseChoice::Robust) => NoiseChoice::Robust, (true, _) => NoiseChoice::Constant, (false, n) => n };
+            // the quantity the error parameters are named after: the connected species, or the column
+            let t = if c.measure == Measure::Expression { slug(&c.name) } else { c.target.clone() };
+            let m = if c.log_data { 1.0 } else { data_scale(project, &c.target).max(c.values.iter().flatten().fold(0.0, |a: f64, v| a.max(v.abs()))) };
             let code = match choice {
                 NoiseChoice::FromColumn => "sd", NoiseChoice::Proportional => "prop", NoiseChoice::Combined => "comb",
                 NoiseChoice::RelMean | NoiseChoice::RelMeanSquare | NoiseChoice::RelSd => "rel", NoiseChoice::Robust => "robust", _ => "est",
             };
-            let obs = format!("obs_{t}__{code}");
+            // the observable for this (model side, error choice, scale): a scaled one per data set, so its scale
+            // factor and background are found in its own data set's measurements
+            let side = match c.measure {
+                Measure::Is => slug(&c.target),
+                Measure::Scaled => format!("{}_sf_d{i}", slug(&c.target)),
+                Measure::ScaledWithBackground => format!("{}_sfb_d{i}", slug(&c.target)),
+                Measure::Expression => { if !exprs.contains(&c.expr) { exprs.push(c.expr.clone()); } format!("x{}", exprs.iter().position(|e| *e == c.expr).unwrap()) }
+            };
+            let obs = format!("obs_{side}__{code}{}", if c.log_data { "__log" } else { "" });
+            let (sid, bid) = scale_ids(&c.name, &d.name, c.share_scale);
+            let obs_params = match c.measure {
+                Measure::Scaled => vec![Value::Par(sid.clone())],
+                Measure::ScaledWithBackground => vec![Value::Par(sid.clone()), Value::Par(bid.clone())],
+                _ => vec![],
+            };
+            for v in &obs_params { if let Value::Par(p) = v { if !used_unknowns.contains(p) { used_unknowns.push(p.clone()); } } }
             // in Suggest, a robust (Laplace) error is taken as normal so the problem stays least squares
             let robust = choice == NoiseChoice::Robust && purpose == Purpose::Fit;
             if !obs_ids.contains(&obs) {
-                let (sig, rel, lap) = (format!("sigma_{t}"), format!("sigmarel_{t}"), format!("laplace_{t}"));
+                let lg = if c.log_data { "_log" } else { "" };
+                let (sig, rel, lap) = (format!("sigma_{t}{lg}"), format!("sigmarel_{t}"), format!("laplace_{t}{lg}"));
+                let what = if c.log_data { format!("{} (log10)", c.name) } else if c.measure == Measure::Expression { c.name.clone() } else { t.clone() };
+                let (lo, hi, nom) = if c.log_data { (1e-4, 10.0, 0.1) } else { (m * 1e-4, m * 10.0, m * 0.05) };
                 let noise_formula = match choice {
                     NoiseChoice::FromColumn | NoiseChoice::RelMean | NoiseChoice::RelMeanSquare | NoiseChoice::RelSd => format!("noiseParameter1_{obs}"),
                     NoiseChoice::Proportional => {
-                        noise.add(&rel, format!("relative error of {t}"), 1e-4, 10.0, 0.1);
+                        noise.add(&rel, format!("relative error of {what}"), 1e-4, 10.0, 0.1);
                         format!("noiseParameter1_{obs} * {rel}")
                     }
                     NoiseChoice::Combined => {
-                        noise.add(&sig, format!("error of {t}"), m * 1e-4, m * 10.0, m * 0.05);
-                        noise.add(&rel, format!("relative error of {t}"), 1e-4, 10.0, 0.1);
+                        noise.add(&sig, format!("error of {what}"), lo, hi, nom);
+                        noise.add(&rel, format!("relative error of {what}"), 1e-4, 10.0, 0.1);
                         format!("sqrt({sig}^2 + ({rel} * noiseParameter1_{obs})^2)")
                     }
-                    NoiseChoice::Robust if robust => { noise.add(&lap, format!("error scale of {t} (robust)"), m * 1e-4, m * 10.0, m * 0.05); lap }
-                    _ => { noise.add(&sig, format!("error of {t}"), m * 1e-4, m * 10.0, m * 0.05); sig }
+                    NoiseChoice::Robust if robust => { noise.add(&lap, format!("error scale of {what} (robust)"), lo, hi, nom); lap }
+                    _ => { noise.add(&sig, format!("error of {what}"), lo, hi, nom); sig }
                 };
-                observables.push(ObservableDef { id: obs.clone(), formula: t.clone(), noise_formula, noise: if robust { Noise::Laplace } else { Noise::Normal },
-                                                 transform: Scale::Lin });
+                let formula = match c.measure {
+                    Measure::Is => c.target.clone(),
+                    Measure::Scaled => format!("observableParameter1_{obs} * {}", c.target),
+                    Measure::ScaledWithBackground => format!("observableParameter1_{obs} * {} + observableParameter2_{obs}", c.target),
+                    Measure::Expression => c.expr.clone(),
+                };
+                observables.push(ObservableDef { id: obs.clone(), formula, noise_formula, noise: if robust { Noise::Laplace } else { Noise::Normal },
+                                                 transform: if c.log_data { Scale::Log10 } else { Scale::Lin } });
                 obs_ids.push(obs.clone());
             }
             // relative errors: one value per column, from its own data
@@ -355,10 +413,11 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             };
             for (run, cond, preeq) in &runs {
                 let si = series.len();
-                let mut s = Series { dataset: i, column: c.name.clone(), target: t.clone(), run: run.label.clone(),
-                                     group: run.group.clone().unwrap_or_default(), points: vec![], sd: vec![] };
+                let mut s = Series { dataset: i, column: c.name.clone(), target: c.model_side(), output: obs.clone(), run: run.label.clone(),
+                                     group: run.group.clone().unwrap_or_default(), free_scale: c.measure != Measure::Is, points: vec![], sd: vec![] };
                 for &r in &run.rows {
                     let Some(v) = c.values.get(r).copied().flatten() else { continue };
+                    if c.log_data && !(v > 0.0) { continue; } // on a log scale only values above 0 (check() says so)
                     let time = match d.readout {
                         ReadOut::EachTime => match tcol.and_then(|tc| tc.values.get(r).copied().flatten()) { Some(t) => t, None => continue },
                         ReadOut::FixedTime(t) => t,
@@ -372,7 +431,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
                         _ => vec![],
                     };
                     measurements.push(Measurement { condition: cond.clone(), preeq_condition: preeq.clone(), observable: obs.clone(), time, value: v,
-                                                    noise_parameters: np, ..Default::default() });
+                                                    noise_parameters: np, observable_parameters: obs_params.clone(), ..Default::default() });
                     meas_series.push(si);
                     let x = if x_dose { run.dose.unwrap_or(0.0) } else { time };
                     s.points.push([x, v]);
@@ -384,9 +443,9 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
         dataset_runs.push((i, runs));
     }
     let noise_labels = noise.labels;
-    // unknown condition values: the parameters the conditions name
+    // generated parameters (unknown condition values, scale factors, backgrounds) that the problem uses
     for id in &used_unknowns {
-        let s = project.param(id).cloned().ok_or(format!("internal: no setting for the unknown value {id}"))?;
+        let s = project.param(id).cloned().ok_or(format!("internal: no setting for the generated parameter {id}"))?;
         let estimate = s.range_ok() && (s.estimate || purpose == Purpose::Suggest);
         def.params.push(param_def(id, &s, estimate, s.start));
     }
@@ -407,7 +466,22 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
     }).collect();
 
     let curves = if purpose == Purpose::Fit { curves_for(project, &def, &dataset_runs, &series, &mut conds)? } else { vec![] };
-    Ok(Compiled { def, problem: Arc::new(problem), free, series, axes, meas_series, curves })
+    let mut runs = vec![];
+    for (i, rs) in &dataset_runs {
+        let d = &project.datasets[*i];
+        let mut outputs: Vec<(String, String)> = vec![];
+        for s in series.iter().filter(|s| s.dataset == *i) { if !outputs.iter().any(|o| o.1 == s.output) { outputs.push((s.column.clone(), s.output.clone())); } }
+        let first = d.inputs().next();
+        for (run, _, preeq) in rs {
+            runs.push(RunInfo { dataset: *i, label: run.label.clone(), overrides: run.overrides.clone(), preeq: preeq.clone(),
+                                start_own: d.start == StartChoice::AtRestOwn,
+                                input: first.map(|c| (c.name.clone(), c.sets.clone(), c.factor, run.dose.unwrap_or(0.0))), outputs: outputs.clone() });
+        }
+    }
+    // the prediction conditions (dose curves) may have added baselines: keep the list complete
+    let mut def = def;
+    def.conditions = conds.list.clone();
+    Ok(Compiled { def, runs, problem: Arc::new(problem), free, series, axes, meas_series, curves })
 }
 
 fn param_def(id: &str, s: &crate::project::ParamSetting, estimate: bool, value: f64) -> ParamDef {
@@ -429,7 +503,7 @@ fn curves_for(project: &Project, def: &ProblemDef, dataset_runs: &[(usize, Vec<(
     for (i, runs) in dataset_runs {
         let d = &project.datasets[*i];
         let mut targets: Vec<String> = vec![];
-        for s in series.iter().filter(|s| s.dataset == *i) { if !targets.contains(&s.target) { targets.push(s.target.clone()); } }
+        for s in series.iter().filter(|s| s.dataset == *i) { if !targets.contains(&s.output) { targets.push(s.output.clone()); } }
         if targets.is_empty() || runs.is_empty() { continue; }
         let mut items = vec![];
         let mut points = vec![];
@@ -546,7 +620,7 @@ impl Compiled {
         let mut out = vec![];
         let mut seen: Vec<(usize, String)> = vec![];
         for (si, s) in self.series.iter().enumerate() {
-            if seen.contains(&(s.dataset, s.column.clone())) { continue; }
+            if s.free_scale || seen.contains(&(s.dataset, s.column.clone())) { continue; }
             let med = |v: Vec<f64>| { let mut v: Vec<f64> = v.into_iter().filter(|x| x.is_finite()).collect(); v.sort_by(f64::total_cmp); v.get(v.len() / 2).copied().unwrap_or(0.0) };
             let idx: Vec<usize> = self.series.iter().enumerate().filter(|(_, t)| t.dataset == s.dataset && t.column == s.column).map(|(k, _)| k).collect();
             let data = med(idx.iter().flat_map(|&k| self.series[k].points.iter().map(|p| p[1].abs())).collect());
@@ -562,9 +636,14 @@ impl Compiled {
         out
     }
 
-    /// Fisher-information verdicts at theta, one per free parameter (None for noise parameters). Estimated
-    /// noise levels are held at their values at theta, which the Fisher calculation needs (least squares).
-    pub fn verdicts(&self, theta: &[f64]) -> Result<Vec<Option<Verdict>>, String> {
+    /// Fisher-information verdicts at theta, one per free parameter (None for noise parameters).
+    pub fn verdicts(&self, theta: &[f64]) -> Result<Vec<Option<Verdict>>, String> { Ok(self.quick(theta)?.verdicts) }
+
+    /// The quick uncertainty from the Fisher information at theta: verdicts, correlations and the covariance.
+    /// Estimated noise levels are held at their values at theta, which the Fisher calculation needs (least
+    /// squares); they get no verdict, and their rows of the covariance are 0.
+    pub fn quick(&self, theta: &[f64]) -> Result<Quick, String> {
+        let n = self.free.len();
         let mut def = self.def.clone();
         let mut keep = vec![];
         for (k, f) in self.free.iter().enumerate() {
@@ -575,14 +654,14 @@ impl Compiled {
                 keep.push(k);
             }
         }
-        if keep.is_empty() { return Ok(vec![None; self.free.len()]); }
+        if keep.is_empty() { return Ok(Quick { verdicts: vec![None; n], corr: vec![], keep, cov: vec![0.0; n * n] }); }
         // robust (Laplace) errors are not least squares: verdicts as if normal with the same scale
         for o in &mut def.observables { o.noise = Noise::Normal; }
-        let p2 = if keep.len() == self.free.len() && self.problem.least_squares { None } else { Some(Problem::new(def)?) };
+        let p2 = if keep.len() == n && self.problem.least_squares { None } else { Some(Problem::new(def)?) };
         let p = p2.as_ref().unwrap_or(&self.problem);
         let th: Vec<f64> = keep.iter().map(|&k| theta[k]).collect();
         let fi = fisher(p, &th, 0.95)?;
-        let mut out = vec![None; self.free.len()];
+        let mut out = vec![None; n];
         for (j, &k) in keep.iter().enumerate() {
             let f = &self.free[k];
             let (lb, ub) = (to_scale(f, f.lower), to_scale(f, f.upper));
@@ -595,8 +674,37 @@ impl Compiled {
             let clip = |x: f64| f.unscale(x.clamp(lb, ub));
             out[k] = Some(Verdict { kind, lower: clip(lo), upper: clip(hi) });
         }
-        Ok(out)
+        let m = keep.len();
+        let mut cov = vec![0.0; n * n];
+        for a in 0..m { for b in 0..m { cov[keep[a] * n + keep[b]] = fi.cov[a * m + b]; } }
+        Ok(Quick { verdicts: out, corr: fi.corr, keep, cov })
     }
+
+    /// Plain-language notes on strongly correlated pairs (|r| >= 0.95) among the parameters in `q`.
+    pub fn correlation_notes(&self, q: &Quick) -> Vec<String> {
+        let m = q.keep.len();
+        let mut out = vec![];
+        for a in 0..m {
+            for b in a + 1..m {
+                let r = q.corr[a * m + b];
+                if r.is_finite() && r.abs() >= 0.95 {
+                    let (x, y) = (&self.free[q.keep[a]].label, &self.free[q.keep[b]].label);
+                    out.push(if r > 0.0 {
+                        format!("{x} and {y} rise and fall together (r = {r:.2}): the data fix mainly their ratio, not each one.")
+                    } else {
+                        format!("{x} and {y} trade off against each other (r = {r:.2}): the data fix mainly their product or sum, not each one.")
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Letters, digits and _ only (ids made from names).
+fn slug(s: &str) -> String {
+    let t: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    if t.is_empty() { "x".into() } else { t }
 }
 
 fn fmt_ratio(r: f64) -> String { if r >= 1.0 { format!("{:.0}", r) } else { format!("1/{:.0}", 1.0 / r) } }
@@ -617,6 +725,12 @@ impl VerdictKind {
         }
     }
 }
+
+/// The quick (Fisher) uncertainty: verdicts per free parameter, the correlation matrix over `keep` (the free
+/// parameters that are not noise levels, row-major), and the covariance over all free parameters (row-major, on
+/// their scales; 0 for noise levels).
+#[derive(Clone, Debug)]
+pub struct Quick { pub verdicts: Vec<Option<Verdict>>, pub corr: Vec<f64>, pub keep: Vec<usize>, pub cov: Vec<f64> }
 
 /// A parameter's quick verdict and its 95% interval in model units (clipped to its range).
 #[derive(Clone, Copy, Debug)]

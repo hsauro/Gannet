@@ -1,7 +1,7 @@
 //! The project: model text, data sets with their column roles and connections, and parameter settings. Saved as
 //! one JSON file (.calib) that holds everything, so a project moves between machines as one file.
 
-use crate::data::Dataset;
+use crate::data::{Dataset, Measure};
 use crate::model::ModelInfo;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,38 @@ impl ParamSetting {
     pub fn generated(&self) -> bool { self.label.is_some() }
 }
 
+/// A fit as the Runs tab keeps it: when, how, how good, and the values found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunRecord {
+    /// "2026-12-05 14:03 UTC"
+    pub when: String,
+    pub effort: String,
+    pub seed: u64,
+    /// Negative log-likelihood of the best start.
+    pub objective: f64,
+    /// "23 of 50 starts"
+    pub found_by: String,
+    /// (parameter id, label, value in model units) of every estimated parameter.
+    pub values: Vec<(String, String, f64)>,
+}
+
+/// Now, as "YYYY-MM-DD HH:MM UTC" (no time-zone database needed).
+pub fn now_utc() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // civil from days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + (m <= 2) as i64;
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
     pub format: u32,
@@ -49,6 +81,9 @@ pub struct Project {
     /// Fit effort: 0 quick, 1 thorough, 2 very thorough.
     #[serde(default)]
     pub effort: usize,
+    /// Every fit run so far, oldest first.
+    #[serde(default)]
+    pub runs: Vec<RunRecord>,
 }
 
 /// Letters, digits and _ only (for generated ids).
@@ -66,6 +101,13 @@ pub fn unknown_id(target: &str, dataset: &str, group: Option<&str>) -> String {
     }
 }
 
+/// The ids of the scale factor and the background of Measured column `column` of data set `dataset` (shared:
+/// one pair for every data set with a column of that name).
+pub fn scale_ids(column: &str, dataset: &str, shared: bool) -> (String, String) {
+    if shared { (format!("scale__{}", slug(column)), format!("background__{}", slug(column))) }
+    else { (format!("scale__{}__{}", slug(column), slug(dataset)), format!("background__{}__{}", slug(column), slug(dataset))) }
+}
+
 impl Project {
     pub fn new() -> Project { Project { format: FORMAT, effort: 1, ..Default::default() } }
 
@@ -79,32 +121,48 @@ impl Project {
     }
 
     /// Bring the parameter settings in line with the model and the data sets: add new model parameters with
-    /// defaults, drop vanished ones, keep the user's settings for the rest; add a parameter for every unknown
-    /// condition value and drop those no longer used.
+    /// defaults, drop vanished ones, keep the user's settings for the rest; the same for the parameters the
+    /// program generates (unknown condition values, scale factors, backgrounds).
     pub fn sync_params(&mut self, info: &ModelInfo) {
         let old = std::mem::take(&mut self.params);
         self.params = info.params.iter().map(|(id, v)| old.iter().find(|p| &p.id == id && !p.generated()).cloned()
             .unwrap_or_else(|| ParamSetting::default_for(id, *v))).collect();
-        for (id, label, target) in self.unknowns() {
-            if self.params.iter().any(|p| p.id == id) { continue; }
-            let p = old.iter().find(|p| p.id == id).cloned().unwrap_or_else(|| {
-                let v = info.value_of(&target).filter(|v| *v > 0.0).unwrap_or(1.0);
-                ParamSetting { id: id.clone(), estimate: true, start: v, lower: v / 100.0, upper: v * 100.0, log: true, label: None }
-            });
-            self.params.push(ParamSetting { label: Some(label), ..p });
+        for g in self.generated(info) {
+            if self.params.iter().any(|p| p.id == g.id) { continue; }
+            match old.iter().find(|p| p.id == g.id) {
+                Some(p) => self.params.push(ParamSetting { label: g.label, ..p.clone() }),
+                None => self.params.push(g),
+            }
         }
     }
 
-    /// Every unknown condition value: (parameter id, label, the model quantity it stands for).
-    pub fn unknowns(&self) -> Vec<(String, String, String)> {
-        let mut out = vec![];
+    /// The parameters the program generates, with their default settings: one per unknown condition value, and
+    /// a scale factor (and background) per Measured column that has one (per data set, or shared by name).
+    pub fn generated(&self, info: &ModelInfo) -> Vec<ParamSetting> {
+        let mut out: Vec<ParamSetting> = vec![];
+        let mut add = |p: ParamSetting| if !out.iter().any(|q| q.id == p.id) { out.push(p) };
+        let unknown = |id: String, label: String, target: &str| {
+            let v = info.value_of(target).filter(|v| *v > 0.0).unwrap_or(1.0);
+            ParamSetting { id, estimate: true, start: v, lower: v / 100.0, upper: v * 100.0, log: true, label: Some(label) }
+        };
         for d in &self.datasets {
             for c in d.conditions.iter().filter(|c| c.unknown && !c.target.is_empty()) {
-                out.push((unknown_id(&c.target, &d.name, None), format!("{} in {}, unknown", c.target, d.name), c.target.clone()));
+                add(unknown(unknown_id(&c.target, &d.name, None), format!("{} in {}, unknown", c.target, d.name), &c.target));
             }
             for g in &d.group_settings {
                 for c in g.conditions.iter().filter(|c| c.unknown && !c.target.is_empty()) {
-                    out.push((unknown_id(&c.target, &d.name, Some(&g.value)), format!("{} in {} ({}), unknown", c.target, d.name, g.value), c.target.clone()));
+                    add(unknown(unknown_id(&c.target, &d.name, Some(&g.value)), format!("{} in {} ({}), unknown", c.target, d.name, g.value), &c.target));
+                }
+            }
+            for c in d.measured() {
+                if !matches!(c.measure, Measure::Scaled | Measure::ScaledWithBackground) { continue; }
+                let (sid, bid) = scale_ids(&c.name, &d.name, c.share_scale);
+                let whose = if c.share_scale { String::new() } else { format!(", {}", d.name) };
+                add(ParamSetting { id: sid, estimate: true, start: 1.0, lower: 1e-4, upper: 1e4, log: true, label: Some(format!("{} scale factor{whose}", c.name)) });
+                if c.measure == Measure::ScaledWithBackground {
+                    let m = c.values.iter().flatten().fold(0.0f64, |a, v| a.max(v.abs()));
+                    let m = if m > 0.0 { m } else { 1.0 };
+                    add(ParamSetting { id: bid, estimate: true, start: 0.0, lower: -m, upper: m, log: false, label: Some(format!("{} background{whose}", c.name)) });
                 }
             }
         }

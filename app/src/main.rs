@@ -20,16 +20,20 @@ fn main() -> eframe::Result<()> {
 struct App {
     calib: calib_ui::Calibration,
     path: Option<PathBuf>,
-    dark: bool,
+    /// Index into THEMES.
+    theme: usize,
     message: Option<String>,
     title: String,
 }
 
 impl Default for App {
     fn default() -> Self {
-        App { calib: calib_ui::Calibration::default(), path: None, dark: true, message: None, title: String::new() }
+        App { calib: calib_ui::Calibration::default(), path: None, theme: 0, message: None, title: String::new() }
     }
 }
+
+/// The built-in elegance styles: two dark, two light.
+const THEMES: [(&str, fn() -> Theme); 4] = [("Slate", Theme::slate), ("Charcoal", Theme::charcoal), ("Frost", Theme::frost), ("Paper", Theme::paper)];
 
 const FILTER: (&str, &[&str]) = ("Calibration project", &["calib"]);
 
@@ -77,7 +81,11 @@ impl App {
             });
             if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(if self.dark { "Light theme" } else { "Dark theme" }).clicked() { self.dark = !self.dark; }
+                ui.menu_button(format!("Theme: {}", THEMES[self.theme].0), |ui| {
+                    for (k, (name, _)) in THEMES.iter().enumerate() {
+                        if ui.radio(self.theme == k, *name).clicked() { self.theme = k; ui.close(); }
+                    }
+                });
             });
         });
     }
@@ -99,7 +107,7 @@ fn editor(ui: &mut egui::Ui, text: &mut String) -> bool {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let theme = if self.dark { Theme::slate() } else { Theme::frost() };
+        let theme = (THEMES[self.theme.min(THEMES.len() - 1)].1)();
         let pal = theme.palette.clone();
         theme.install(ui.ctx());
         ui.reset_style();

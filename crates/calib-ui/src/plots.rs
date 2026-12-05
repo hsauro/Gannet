@@ -37,7 +37,7 @@ pub fn dataset_plots(c: &calib_core::Compiled, dataset: usize, theta: &[f64]) ->
         } else {
             (s.name(), s.run.as_str())
         };
-        let curve = curves.iter().find(|(t, r, _)| *t == s.target && r == key).map(|x| x.2.clone()).unwrap_or_default();
+        let curve = curves.iter().find(|(t, r, _)| *t == s.output && r == key).map(|x| x.2.clone()).unwrap_or_default();
         match ps.iter().position(|p| p.name == name) {
             Some(k) => { ps[k].data.extend(s.points.iter().copied()); ps[k].sd.extend(s.sd.iter().copied()); rs[k].1.extend(res[si].iter().copied()); }
             None => { ps.push(PlotSeries { name: name.clone(), data: s.points.clone(), sd: s.sd.clone(), curve }); rs.push((name, res[si].clone())); }
