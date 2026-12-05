@@ -28,12 +28,25 @@ pub struct ParamSetting {
 /// A prior's distribution, as PEtab names them. The plain kinds are densities of the value itself; the
 /// ParameterScale kinds are densities of the value on the search scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PriorKind { Normal, LogNormal, Uniform, Laplace, LogLaplace, ParameterScaleNormal, ParameterScaleUniform, ParameterScaleLaplace }
+pub enum PriorKind {
+    Normal, LogNormal, Uniform, Laplace, LogLaplace, ParameterScaleNormal, ParameterScaleUniform, ParameterScaleLaplace,
+    /// PEtab v2 only (carried from an import; PEtab v1 has no name for them)
+    Cauchy, ChiSquare, Exponential, Gamma, LogUniform, Rayleigh,
+}
 
 /// A prior on one parameter: its kind and two numbers in PEtab's meaning (normal: mean, standard deviation;
-/// logNormal and logLaplace: location and scale of ln(value); uniform: lower, upper; laplace: location, scale).
+/// logNormal and logLaplace: location and scale of ln(value); uniform: lower, upper; laplace: location, scale;
+/// cauchy: location, scale; chisquare: degrees of freedom; exponential: scale; gamma: shape, scale; logUniform:
+/// lower, upper; rayleigh: scale), and `ln_z`, the log of the share of the untruncated prior inside the
+/// parameter's bounds (PEtab v2 truncates priors to the bounds; 0: untruncated).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PriorSetting { pub kind: PriorKind, pub a: f64, pub b: f64 }
+pub struct PriorSetting {
+    pub kind: PriorKind,
+    pub a: f64,
+    pub b: f64,
+    #[serde(default)]
+    pub ln_z: f64,
+}
 
 impl PriorKind {
     /// The kinds a user picks from, in the order offered.
@@ -43,6 +56,22 @@ impl PriorKind {
             PriorKind::Normal => "normal", PriorKind::LogNormal => "logNormal", PriorKind::Uniform => "uniform", PriorKind::Laplace => "laplace",
             PriorKind::LogLaplace => "logLaplace", PriorKind::ParameterScaleNormal => "parameterScaleNormal",
             PriorKind::ParameterScaleUniform => "parameterScaleUniform", PriorKind::ParameterScaleLaplace => "parameterScaleLaplace",
+            PriorKind::Cauchy => "cauchy", PriorKind::ChiSquare => "chisquare", PriorKind::Exponential => "exponential",
+            PriorKind::Gamma => "gamma", PriorKind::LogUniform => "log-uniform", PriorKind::Rayleigh => "rayleigh",
+        }
+    }
+    /// PEtab v1 (objectivePriorType) can name it.
+    pub fn in_v1(self) -> bool {
+        !matches!(self, PriorKind::Cauchy | PriorKind::ChiSquare | PriorKind::Exponential | PriorKind::Gamma | PriorKind::LogUniform | PriorKind::Rayleigh)
+    }
+    fn engine(self) -> roadrunner_nitro::fit::PriorKind {
+        use roadrunner_nitro::fit::PriorKind as E;
+        match self {
+            PriorKind::Normal => E::Normal, PriorKind::LogNormal => E::LogNormal, PriorKind::Uniform => E::Uniform, PriorKind::Laplace => E::Laplace,
+            PriorKind::LogLaplace => E::LogLaplace, PriorKind::ParameterScaleNormal => E::ParameterScaleNormal,
+            PriorKind::ParameterScaleUniform => E::ParameterScaleUniform, PriorKind::ParameterScaleLaplace => E::ParameterScaleLaplace,
+            PriorKind::Cauchy => E::Cauchy, PriorKind::ChiSquare => E::ChiSquare, PriorKind::Exponential => E::Exponential,
+            PriorKind::Gamma => E::Gamma, PriorKind::LogUniform => E::LogUniform, PriorKind::Rayleigh => E::Rayleigh,
         }
     }
     /// How the kind is named on screen.
@@ -58,32 +87,37 @@ impl PriorKind {
 }
 
 impl PriorSetting {
+    pub fn new(kind: PriorKind, a: f64, b: f64) -> PriorSetting { PriorSetting { kind, a, b, ln_z: 0.0 } }
+
     /// A first prior of this kind around `value` (the initial guess): wide enough not to dominate the data.
     pub fn around(kind: PriorKind, value: f64) -> PriorSetting {
         let v = if value != 0.0 { value } else { 1.0 };
         match kind {
-            PriorKind::Normal | PriorKind::Laplace => PriorSetting { kind, a: v, b: v.abs() * 0.5 },
-            PriorKind::LogNormal | PriorKind::LogLaplace => PriorSetting { kind, a: v.abs().ln(), b: 3f64.ln() / 1.96 },
-            PriorKind::Uniform => PriorSetting { kind, a: v - v.abs() * 0.5, b: v + v.abs() * 0.5 },
-            k => PriorSetting { kind: k, a: 0.0, b: 1.0 },
+            PriorKind::Normal | PriorKind::Laplace => PriorSetting::new(kind, v, v.abs() * 0.5),
+            PriorKind::LogNormal | PriorKind::LogLaplace => PriorSetting::new(kind, v.abs().ln(), 3f64.ln() / 1.96),
+            PriorKind::Uniform => PriorSetting::new(kind, v - v.abs() * 0.5, v + v.abs() * 0.5),
+            k => PriorSetting::new(k, 0.0, 1.0),
         }
     }
 
     /// The engine's prior, or why these numbers make none.
     pub fn to_engine(&self) -> Result<roadrunner_nitro::fit::Prior, String> {
-        roadrunner_nitro::fit::Prior::parse(self.kind.petab(), &format!("{};{}", self.a, self.b))?.ok_or_else(|| "no prior".to_string())
+        let mut p = roadrunner_nitro::fit::Prior::new(self.kind.engine(), self.a, self.b)?;
+        p.ln_z = self.ln_z;
+        Ok(p)
     }
 
-    /// From an engine prior (PEtab import); None for a kind the screens do not handle.
+    /// From an engine prior (PEtab import).
     pub fn from_engine(p: &roadrunner_nitro::fit::Prior) -> Option<PriorSetting> {
         use roadrunner_nitro::fit::PriorKind as E;
         let kind = match p.kind {
             E::Normal => PriorKind::Normal, E::LogNormal => PriorKind::LogNormal, E::Uniform => PriorKind::Uniform, E::Laplace => PriorKind::Laplace,
             E::LogLaplace => PriorKind::LogLaplace, E::ParameterScaleNormal => PriorKind::ParameterScaleNormal,
             E::ParameterScaleUniform => PriorKind::ParameterScaleUniform, E::ParameterScaleLaplace => PriorKind::ParameterScaleLaplace,
-            _ => return None,
+            E::Cauchy => PriorKind::Cauchy, E::ChiSquare => PriorKind::ChiSquare, E::Exponential => PriorKind::Exponential,
+            E::Gamma => PriorKind::Gamma, E::LogUniform => PriorKind::LogUniform, E::Rayleigh => PriorKind::Rayleigh,
         };
-        Some(PriorSetting { kind, a: p.a, b: p.b })
+        Some(PriorSetting { kind, a: p.a, b: p.b, ln_z: p.ln_z })
     }
 
     /// For a log-normal prior: the median and the factor that holds 95% of it (median / f to median x f).
@@ -366,6 +400,12 @@ impl Project {
             let pre = crate::compile::PREEQ_GROUP;
             for c in d.preeq_in_effect().iter().filter(|c| c.unknown && !c.target.is_empty()) {
                 add(unknown(cond_unknown_id(c, &d.name, Some(pre)), label(c, format!("{} in {} {pre}, unknown", c.target, d.name)), &c.target));
+            }
+            // the parameters of error formulas (names not in the model): estimated, on a log scale
+            for c in d.measured().filter(|c| c.noise == crate::data::NoiseChoice::Formula) {
+                for id in crate::data::formula_params(&c.noise_expr, &info.symbols()) {
+                    add(ParamSetting { id: id.clone(), estimate: true, start: 0.1, lower: 1e-6, upper: 1e3, log: true, label: Some(format!("error parameter {id}")), prior: None });
+                }
             }
             for c in d.measured() {
                 if !matches!(c.measure, Measure::Scaled | Measure::ScaledWithBackground) { continue; }

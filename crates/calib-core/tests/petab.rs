@@ -105,7 +105,7 @@ fn priors_pull_the_fit_and_survive_petab() {
     let (c0, s0) = fit(&p);
     assert_eq!(s0.prior, 0.0);
     let k = p.params.iter().position(|q| q.id == "k1").unwrap();
-    p.params[k].prior = Some(PriorSetting { kind: PriorKind::Normal, a: 0.3, b: 0.005 });
+    p.params[k].prior = Some(PriorSetting::new(PriorKind::Normal, 0.3, 0.005));
     let (c1, s1) = fit(&p);
     let (free, pulled) = (value(&c0, &s0, "k1"), value(&c1, &s1, "k1"));
     assert!(pulled < free - 0.03 && pulled > 0.29, "k1 {free} -> {pulled}");
@@ -395,4 +395,74 @@ fn natural_log_data_with_errors_in_log_units() {
     let (_, s1) = fit(&p);
     let (_, s2) = fit(&q);
     assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {}", s1.nllh, s2.nllh);
+}
+
+#[test]
+fn error_formulas() {
+    let mut p = demo::example_project().unwrap();
+    let k = p.datasets[0].columns.iter().position(|c| c.name == "S1").unwrap();
+    (p.datasets[0].columns[k].noise, p.datasets[0].columns[k].noise_expr) = (NoiseChoice::Formula, "sa + sb * S1".into());
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    p.sync_params(&info);
+    for q in &mut p.params { q.estimate = true; }
+    let names: Vec<&str> = p.params.iter().filter(|q| q.generated()).map(|q| q.shown()).collect();
+    assert_eq!(names, vec!["error parameter sa", "error parameter sb"]);
+    let (c, s) = fit(&p);
+    assert!(c.free.iter().any(|f| f.id == "sa") && s.nllh.is_finite());
+    // PEtab round trip: still a formula, the same fit
+    let (q, notes) = round_trip(&p, "nf");
+    assert!(notes.is_empty(), "{notes:?} {:?}", q.datasets[0].measured().map(|c| (c.name.clone(), c.noise, c.noise_expr.clone())).collect::<Vec<_>>());
+    let col = q.datasets[0].measured().find(|c| c.target == "S1").unwrap();
+    assert_eq!((col.noise, col.noise_expr.as_str()), (NoiseChoice::Formula, "sa + sb * S1"));
+    let (_, s2) = fit(&q);
+    assert!((s.nllh - s2.nllh).abs() < 1e-2, "{} vs {}", s.nllh, s2.nllh);
+    // a PEtab formula with a placeholder that every measurement fills alike: the value goes into the formula
+    let mut def = c.def.clone();
+    let o = def.observables.iter().find(|x| x.formula == "S2").map(|x| x.id.clone()).unwrap();
+    for ob in def.observables.iter_mut().filter(|x| x.id == o) { ob.noise_formula = format!("noiseParameter1_{o} + 0.1 * S1"); }
+    for m in def.measurements.iter_mut().filter(|m| m.observable == o) { m.noise_parameters = vec![roadrunner_nitro::fit::Value::Num(0.25)]; }
+    let back = calib_core::petab::import_def(&def, "nf2").unwrap();
+    // (the error parameter S2 had before is now unused, which import notes; no formula is replaced)
+    assert!(!back.notes.iter().any(|n| n.contains("noise formula")), "{:?}", back.notes);
+    let col = back.project.datasets[0].measured().find(|c| c.name == o).unwrap();
+    assert_eq!((col.noise, col.noise_expr.as_str()), (NoiseChoice::Formula, "(0.25) + 0.1 * S1"));
+}
+
+#[test]
+fn petab_v2_prior_kinds_are_kept() {
+    // a genuine PEtab v2 problem with a Cauchy prior on k1 (truncated to its bounds, as v2 does)
+    let dir = std::env::temp_dir().join(format!("calib_petab_v2p_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ant = "model decay\n compartment C = 1\n species S1 in C\n J1: S1 -> ; k1*S1\n S1 = 10\n k1 = 0.5\nend";
+    std::fs::write(dir.join("model.xml"), calib_core::antimony_to_sbml(ant).unwrap()).unwrap();
+    let mut meas = String::from("observableId\texperimentId\ttime\tmeasurement\n");
+    for (t, v) in [(0.0, 10.0), (1.0, 6.1), (2.0, 3.6), (4.0, 1.4)] { meas += &format!("obsA\te1\t{t}\t{v}\n"); }
+    let files = [
+        ("problem.yaml", "format_version: 2.0.0\nparameter_files: [parameters.tsv]\nmodel_files:\n  m:\n    location: model.xml\n    language: sbml\n\
+            condition_files: [conditions.tsv]\nexperiment_files: [experiments.tsv]\nobservable_files: [observables.tsv]\nmeasurement_files: [measurements.tsv]\n".to_string()),
+        ("parameters.tsv", "parameterId\tlowerBound\tupperBound\tnominalValue\testimate\tpriorDistribution\tpriorParameters\nk1\t0.01\t10\t0.5\ttrue\tcauchy\t0.5;0.2\n".to_string()),
+        ("conditions.tsv", "conditionId\ttargetId\ttargetValue\n".to_string()),
+        ("experiments.tsv", "experimentId\ttime\tconditionId\ne1\t0\t\n".to_string()),
+        ("observables.tsv", "observableId\tobservableFormula\tnoiseFormula\tnoiseDistribution\nobsA\tS1\t0.2\tnormal\n".to_string()),
+        ("measurements.tsv", meas),
+    ];
+    for (f, s) in &files { std::fs::write(dir.join(f), s).unwrap(); }
+    let engine_def = roadrunner_nitro::fit::petab::load(&dir.join("problem.yaml")).unwrap();
+    let back = import(&dir.join("problem.yaml")).unwrap_or_else(|e| panic!("import: {e}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(back.notes.is_empty(), "{:?}", back.notes);
+    let q = back.project;
+    let pr = q.params.iter().find(|x| x.id == "k1").unwrap().prior.expect("the prior is kept");
+    assert_eq!(pr.kind, calib_core::PriorKind::Cauchy);
+    assert!(pr.ln_z < 0.0, "truncated to the bounds: {}", pr.ln_z);
+    let info = ModelInfo::from_antimony(&q.model).unwrap();
+    let c = compile(&q, &info).unwrap();
+    let p0 = roadrunner_nitro::fit::Problem::new(engine_def).unwrap();
+    let (e0, e1) = (p0.evaluate(&p0.nominal(), false, false).unwrap(), c.problem.evaluate(&c.start_theta(), false, false).unwrap());
+    assert!((e0.nllh - e1.nllh).abs() < 1e-9 * (1.0 + e0.nllh.abs()), "{} vs {}", e0.nllh, e1.nllh);
+    // PEtab v1 has no name for it: the export leaves it out and says so
+    let dir2 = std::env::temp_dir().join(format!("calib_petab_v2p_out_{}", std::process::id()));
+    let notes = calib_core::petab::export(&c, &dir2).unwrap();
+    let _ = std::fs::remove_dir_all(&dir2);
+    assert!(notes.iter().any(|n| n.contains("cauchy")), "{notes:?}");
 }

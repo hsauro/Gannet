@@ -29,13 +29,15 @@ pub fn tables(def: &ProblemDef) -> Vec<(String, String)> {
     let mut out = vec![("model.xml".to_string(), def.sbml.clone())];
 
     // priors: PEtab v1's objectivePriorType and objectivePriorParameters, only when some parameter has one
-    let priors = def.params.iter().any(|p| p.prior.is_some());
+    // a v1 table names only the v1 kinds; the others (PEtab v2 only) are left out (export says so)
+    let v1 = |p: &ParamDef| p.prior.as_ref().and_then(PriorSetting::from_engine).filter(|s| s.kind.in_v1());
+    let priors = def.params.iter().any(|p| v1(p).is_some());
     let mut t = String::from("parameterId\tparameterScale\tlowerBound\tupperBound\tnominalValue\testimate");
     t += if priors { "\tobjectivePriorType\tobjectivePriorParameters\n" } else { "\n" };
     for p in &def.params {
         t += &format!("{}\t{}\t{}\t{}\t{}\t{}", p.id, scale_name(p.scale), fmt(p.lb), fmt(p.ub), fmt(p.nominal), p.estimate as u8);
         if priors {
-            match p.prior.as_ref().and_then(PriorSetting::from_engine) {
+            match v1(p) {
                 Some(s) => t += &format!("\t{}\t{};{}", s.kind.petab(), s.a, s.b),
                 None => t += "\t\t",
             }
@@ -82,6 +84,11 @@ pub fn export(c: &Compiled, dir: &Path) -> Result<Vec<String>, String> {
     }
     let mut notes = vec![];
     if !c.def.start_times.is_empty() { notes.push("Runs that start later than time 0 cannot be written in PEtab version 1; they start at 0 there.".into()); }
+    for p in &c.def.params {
+        if let Some(s) = p.prior.as_ref().and_then(PriorSetting::from_engine).filter(|s| !s.kind.in_v1()) {
+            notes.push(format!("The prior on {} ({}) has no name in PEtab version 1; it is left out of the export.", p.id, s.kind.petab()));
+        }
+    }
     Ok(notes)
 }
 
@@ -385,7 +392,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         }
         rows.sort_by(|a, b| a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0)).then(a.2.cmp(&b.2)).then(a.1.total_cmp(&b.1)));
         let mk = |name: String, role: Role, values: Vec<Option<f64>>| Column {
-            name, role, text: vec![], numeric: true, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, scale_per_group: false, measure: Measure::Is,
+            name, role, text: vec![], numeric: true, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, noise_expr: String::new(), scale_per_group: false, measure: Measure::Is,
             expr: String::new(), share_scale: false, log_data: false, log_natural: false, sets: String::new(), factor: 1.0, guessed: false, values,
         };
         let mut cols = vec![];
@@ -438,10 +445,35 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
                 if let Some(p) = &map.scale_par { carry.push((scale_ids(o, &dname, false).0, p.clone())); }
                 if let Some(p) = &map.bg_par { carry.push((scale_ids(o, &dname, false).1, p.clone())); }
                 continue;
-            } else {
+            } else if pdef.get(nf.as_str()).is_some_and(|p| p.estimate) || (nf == format!("noiseParameter1_{o}") && matches!(first_np, Some(Value::Par(_)))) {
                 col.noise = NoiseChoice::Constant;
-                if !pdef.get(nf.as_str()).is_some_and(|p| p.estimate) && !nf.starts_with("noiseParameter1_") {
-                    notes.push(format!("Observable {o}: its noise formula '{}' is replaced by an error estimated by the program.", od.noise_formula));
+            } else {
+                // any other formula: kept as an error formula, its placeholders filled in when every measurement of
+                // the observable gives the same value
+                let of_o: Vec<&&Measurement> = ms.iter().filter(|m| m.observable == *o).collect();
+                let mut f = Some(od.noise_formula.clone());
+                for k in (1..=of_o.first().map_or(0, |m| m.noise_parameters.len())).rev() {
+                    let ph = format!("noiseParameter{k}_{o}");
+                    let Some(text) = &f else { break };
+                    if !text.contains(&ph) { continue; }
+                    let vals: Vec<&Value> = of_o.iter().filter_map(|m| m.noise_parameters.get(k - 1)).collect();
+                    let same = vals.len() == of_o.len() && vals.windows(2).all(|w| match (w[0], w[1]) {
+                        (Value::Num(a), Value::Num(b)) => a.to_bits() == b.to_bits(), (Value::Par(a), Value::Par(b)) => a == b, _ => false });
+                    f = match (same, vals.first()) {
+                        (true, Some(Value::Num(x))) => Some(text.replace(&ph, &format!("({x})"))),
+                        (true, Some(Value::Par(p))) => Some(text.replace(&ph, p)),
+                        _ => None,
+                    };
+                }
+                match f.filter(|f| !f.contains("noiseParameter")) {
+                    Some(f) => {
+                        for id in crate::data::formula_params(&f, &info.symbols()) { if pdef.contains_key(id.as_str()) { carry.push((id.clone(), id)); } }
+                        (col.noise, col.noise_expr) = (NoiseChoice::Formula, f);
+                    }
+                    None => {
+                        col.noise = NoiseChoice::Constant;
+                        notes.push(format!("Observable {o}: its noise formula '{}' differs between measurements; it is replaced by an error estimated by the program.", od.noise_formula));
+                    }
                 }
             }
             if let Some(p) = &map.scale_par { carry.push((scale_ids(o, &dname, false).0, p.clone())); }

@@ -97,12 +97,15 @@ pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> 
                 let bad = c.values.iter().flatten().filter(|v| !(**v > 0.0)).count();
                 if bad > 0 { out.push(issue(Step::Connect, Level::Warning, format!("{n}: {bad} {} of {} {} 0 or below and cannot be compared on a log scale; {} left out.",
                     if bad == 1 { "value" } else { "values" }, c.name, if bad == 1 { "is" } else { "are" }, if bad == 1 { "it is" } else { "they are" }))); }
-                if !matches!(c.noise, NoiseChoice::Auto | NoiseChoice::Constant | NoiseChoice::Robust | NoiseChoice::FromColumn) {
+                if !matches!(c.noise, NoiseChoice::Auto | NoiseChoice::Constant | NoiseChoice::Robust | NoiseChoice::FromColumn | NoiseChoice::Formula) {
                     out.push(issue(Step::Connect, Level::Note, format!("{n}: on a log scale the errors of {} are estimated by the program.", c.name)));
                 }
                 continue;
             }
             let errc = d.error_column(&c.name);
+            if c.noise == NoiseChoice::Formula && c.noise_expr.trim().is_empty() {
+                out.push(issue(Step::Connect, Level::Error, format!("{n}: the error formula of {} is empty.", c.name)));
+            }
             match c.noise_in_effect(errc.is_some()) {
                 NoiseChoice::FromColumn => {
                     let e = errc.unwrap();
@@ -359,6 +362,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
     let mut measurements: Vec<Measurement> = vec![];
     let mut dataset_runs: Vec<(usize, Vec<(Run, String, String)>)> = vec![];
     let mut exprs: Vec<String> = vec![];
+    let mut noise_exprs: Vec<String> = vec![];
 
     // changes during runs: an experiment number per data set, and its period events (added to the model below)
     let exps = experiments(project);
@@ -406,6 +410,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             // on a log scale: estimated, robust, or (when chosen) the error column read as an SD in the log's units
             let choice = match (c.log_data, c.noise_in_effect(errc.is_some())) {
                 (true, NoiseChoice::Robust) => NoiseChoice::Robust,
+                (true, NoiseChoice::Formula) => NoiseChoice::Formula,
                 (true, NoiseChoice::FromColumn) if c.noise == NoiseChoice::FromColumn => NoiseChoice::FromColumn,
                 (true, _) => NoiseChoice::Constant,
                 (false, n) => n,
@@ -416,6 +421,12 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             let code = match choice {
                 NoiseChoice::FromColumn => "sd", NoiseChoice::Proportional => "prop", NoiseChoice::Combined => "comb",
                 NoiseChoice::RelMean | NoiseChoice::RelMeanSquare | NoiseChoice::RelSd => "rel", NoiseChoice::Robust => "robust", _ => "est",
+            };
+            // an error formula: its own observable per formula, and its names that are not in the model estimated
+            let code = if choice != NoiseChoice::Formula { code.to_string() } else {
+                if !noise_exprs.contains(&c.noise_expr) { noise_exprs.push(c.noise_expr.clone()); }
+                for p in crate::data::formula_params(&c.noise_expr, &info.symbols()) { if !used_unknowns.contains(&p) { used_unknowns.push(p); } }
+                format!("frm{}", noise_exprs.iter().position(|e| *e == c.noise_expr).unwrap())
             };
             // the observable for this (model side, error choice, scale): a scaled one per data set, so its scale
             // factor and background are found in its own data set's measurements
@@ -470,6 +481,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
                         format!("sqrt({sig}^2 + ({rel} * noiseParameter1_{obs})^2)")
                     }
                     NoiseChoice::Robust if robust => { noise.add(&lap, format!("error scale of {what} (robust)"), lo, hi, nom); lap }
+                    NoiseChoice::Formula => c.noise_expr.clone(),
                     _ => { noise.add(&sig, format!("error of {what}"), lo, hi, nom); sig }
                 };
                 let formula = match c.measure {

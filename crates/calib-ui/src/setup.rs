@@ -616,13 +616,25 @@ fn measured_lines(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, species: &[Str
                     }
                 });
                 // an estimated error is shared by every data set measuring this quantity, unless this one has its own
-                let estimated = c.log_data || matches!(now, NoiseChoice::Constant | NoiseChoice::Proportional | NoiseChoice::Combined | NoiseChoice::Robust);
+                let estimated = (c.log_data && now != NoiseChoice::Formula) || matches!(now, NoiseChoice::Constant | NoiseChoice::Proportional | NoiseChoice::Combined | NoiseChoice::Robust);
                 if several_sets && estimated {
                     changed |= ui.add(Checkbox::new(&mut c.own_error, "its own, separate from other data sets"))
                         .on_hover_text("Off: one estimated error for this quantity, shared by every data set that measures it. \
                             On: this data set gets an error of its own (another lab, instrument or batch).").changed();
                 }
             });
+            // the error as a formula: model quantities, numbers, and new names (estimated error parameters)
+            if c.noise == NoiseChoice::Formula {
+                ui.horizontal(|ui| {
+                    ui.label("Error (SD) =");
+                    let r = ui.add(egui::TextEdit::singleline(&mut c.noise_expr).code_editor().desired_width(260.0).hint_text("for example sa + sb * pERK"));
+                    crate::text_context_menu(&r, &c.noise_expr, true);
+                    // compile only when the user is done typing
+                    if r.lost_focus() || (r.changed() && !r.has_focus()) { changed = true; }
+                    if r.changed() { ui.ctx().request_repaint(); }
+                });
+                ui.weak("Model quantities, numbers and functions; each new name (for example sa, sb) is an estimated error parameter, listed in the parameter grid. A name used in two formulas is one parameter.");
+            }
         });
         ui.add_space(4.0);
     }

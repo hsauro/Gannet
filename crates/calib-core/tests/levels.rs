@@ -93,7 +93,8 @@ fn error_choices_compile() {
     for q in &mut p.params { q.estimate = true; }
     let info = ModelInfo::from_antimony(&p.model).unwrap();
     for n in NoiseChoice::ALL {
-        for c in &mut p.datasets[0].columns { c.noise = n; }
+        for c in &mut p.datasets[0].columns { (c.noise, c.noise_expr) = (n, "0.1 + 0.05 * S1".into()); }
+        p.sync_params(&info);
         let c = compile(&p, &info).unwrap_or_else(|e| panic!("{n:?}: {e}"));
         assert!(c.problem.evaluate(&c.start_theta(), false, false).is_ok(), "{n:?} does not evaluate");
     }

@@ -32,6 +32,10 @@ impl ModelInfo {
     }
 
     pub fn species_ids(&self) -> Vec<String> { self.species.iter().map(|s| s.0.clone()).collect() }
+    /// Every species, parameter and compartment id (what a formula may refer to).
+    pub fn symbols(&self) -> Vec<String> {
+        self.species.iter().chain(&self.params).chain(&self.compartments).map(|s| s.0.clone()).collect()
+    }
     pub fn param_ids(&self) -> Vec<String> { self.params.iter().map(|s| s.0.clone()).collect() }
     /// What an Input column or a condition can set: parameters, species (initial values) and compartments, with
     /// a description for the drop-downs.

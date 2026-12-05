@@ -51,11 +51,43 @@ pub enum NoiseChoice {
     RelSd,
     /// Estimated, Laplace instead of normal: robust to outliers.
     Robust,
+    /// The error (SD) as a formula of model quantities (the column's `noise_expr`); names that are not in the
+    /// model are estimated error parameters.
+    Formula,
+}
+
+/// Names a formula uses that are neither model quantities (`known`) nor functions or constants: the
+/// parameters an error formula brings, in order of first use.
+pub fn formula_params(expr: &str, known: &[String]) -> Vec<String> {
+    const BUILTIN: [&str; 30] = ["exp", "ln", "log", "log10", "log2", "sqrt", "pow", "abs", "min", "max", "sin", "cos", "tan", "sinh", "cosh",
+                                 "tanh", "asin", "acos", "atan", "floor", "ceil", "pi", "time", "avogadro", "piecewise", "and", "or", "not",
+                                 "true", "false"];
+    let mut out: Vec<String> = vec![];
+    let b = expr.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_digit() || c == b'.' {
+            // a number, with its exponent (1e-3 is not the name e)
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') { i += 1; }
+            if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+                let mut j = i + 1;
+                if j < b.len() && (b[j] == b'+' || b[j] == b'-') { j += 1; }
+                if j < b.len() && b[j].is_ascii_digit() { i = j; while i < b.len() && b[i].is_ascii_digit() { i += 1; } }
+            }
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
+            let id = &expr[s..i];
+            if !BUILTIN.contains(&id) && !known.iter().any(|k| k == id) && !out.iter().any(|o| o == id) { out.push(id.to_string()); }
+        } else { i += 1; }
+    }
+    out
 }
 
 impl NoiseChoice {
-    pub const ALL: [NoiseChoice; 8] = [NoiseChoice::FromColumn, NoiseChoice::Constant, NoiseChoice::Proportional, NoiseChoice::Combined,
-                                       NoiseChoice::RelMean, NoiseChoice::RelMeanSquare, NoiseChoice::RelSd, NoiseChoice::Robust];
+    pub const ALL: [NoiseChoice; 9] = [NoiseChoice::FromColumn, NoiseChoice::Constant, NoiseChoice::Proportional, NoiseChoice::Combined,
+                                       NoiseChoice::RelMean, NoiseChoice::RelMeanSquare, NoiseChoice::RelSd, NoiseChoice::Robust, NoiseChoice::Formula];
     pub fn label(self) -> &'static str {
         match self {
             NoiseChoice::Auto => "automatic",
@@ -67,6 +99,7 @@ impl NoiseChoice {
             NoiseChoice::RelMeanSquare => "relative to the data: by the mean square",
             NoiseChoice::RelSd => "relative to the data: by the spread (SD)",
             NoiseChoice::Robust => "estimated, robust to outliers",
+            NoiseChoice::Formula => "as a formula...",
         }
     }
     /// Uses the data's own scale with a per-data-set weight multiplier.
@@ -211,6 +244,9 @@ pub struct Column {
     /// quantity (another lab or instrument); otherwise one estimated error per measured quantity.
     #[serde(default)]
     pub own_error: bool,
+    /// Measured columns with `NoiseChoice::Formula`: the error (SD) as a formula, for example sa + sb * pERK.
+    #[serde(default)]
+    pub noise_expr: String,
     /// Measured columns with a scale factor: one per value of the data set's Group column (each blot or plate),
     /// rather than one for the data set.
     #[serde(default)]
@@ -349,7 +385,7 @@ impl Dataset {
             let name = if n.is_empty() { format!("column {}", k + 1) } else { n };
             let values: Vec<Option<f64>> = raw.iter().map(|s| parse_number(s)).collect();
             let numeric = raw.iter().zip(&values).all(|(s, v)| v.is_some() || is_blank(s));
-            Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, scale_per_group: false,
+            Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, noise_expr: String::new(), scale_per_group: false,
                      measure: Measure::Is, expr: String::new(), share_scale: false, log_data: false, log_natural: false, sets: String::new(), factor: 1.0, guessed: false }
         }).collect();
         Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![], changes: vec![],
