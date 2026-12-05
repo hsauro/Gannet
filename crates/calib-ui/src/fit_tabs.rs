@@ -40,7 +40,7 @@ impl FitWorkspace {
     pub(crate) fn save_report(&mut self, project: &Project) {
         let Some(r) = &self.result else { return };
         let Some(path) = rfd::FileDialog::new().add_filter("HTML", &["html"]).set_file_name("calibration-report.html").save_file() else { return };
-        let html = calib_core::report::html(project, &r.compiled, &r.summary, r.quick.as_ref().ok(), r.profiles.as_ref(), &r.how, r.seed, Some(r.threads));
+        let html = calib_core::report::html(project, &r.compiled, &r.summary, r.quick.as_ref().ok(), r.profiles.as_ref(), r.boot.as_ref(), &r.how, r.seed, Some(r.threads));
         self.message = match std::fs::write(&path, html) {
             Ok(()) => Some(format!("Report saved to {}", path.display())),
             Err(e) => Some(format!("Could not save the report: {e}")),

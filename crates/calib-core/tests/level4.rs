@@ -107,10 +107,10 @@ fn profiles_bootstrap_bands_and_report() {
             assert!(curve.lower.iter().zip(&curve.upper).all(|(a, b)| a <= b));
         }
     }
-    let html = calib_core::report::html(&p, &c, &s, Some(&q), Some(&pr), "Thorough", 11, None);
+    let html = calib_core::report::html(&p, &c, &s, Some(&q), Some(&pr), Some(&b), "Thorough", 11, None);
     assert!(html.contains("<svg") && html.contains("k1") && html.contains("profile"));
     for part in ["Std error", "Covariance matrix", "Correlation matrix", "How the fit ran", "Reduced chi-square", "R-squared", "Per data set",
-                 "Per measured quantity", "What the numbers mean"] {
+                 "Per measured quantity", "What the numbers mean", "Profile likelihoods", "All parameters together", "Bootstrap", "Pairs"] {
         assert!(html.contains(part), "report lacks {part}");
     }
     if let Ok(dir) = std::env::var("CALIB_REPORT_OUT") { std::fs::write(format!("{dir}/report.html"), &html).unwrap(); }

@@ -4,11 +4,22 @@
 use crate::compile::{Compiled, Quick};
 use crate::job::FitSummary;
 use crate::project::Project;
-use crate::uncertainty::ProfileResult;
+use crate::uncertainty::{BootResult, ProfileResult};
 use crate::num;
 use crate::tables::{self, Row};
 
 fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\'', "&#39;") }
+
+/// Round tick values (1, 2 or 5 times a power of ten apart) inside lo..hi, about `n` of them.
+fn nice_ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
+    if !(hi > lo) { return vec![lo]; }
+    let raw = (hi - lo) / n.max(1) as f64;
+    let p = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * p).find(|s| *s >= raw).unwrap_or(10.0 * p);
+    let first = (lo / step).ceil() as i64;
+    let last = (hi / step).floor() as i64;
+    (first..=last).map(|k| { let v = k as f64 * step; if v.abs() < step * 1e-9 { 0.0 } else { v } }).collect()
+}
 
 const COLORS: [&str; 8] = ["#0072B2", "#D55E00", "#009E73", "#B8860B", "#CC79A7", "#8B4513", "#4B5FC8", "#555555"];
 
@@ -29,11 +40,8 @@ fn svg_plot(x_label: &str, log_x: bool, series: &[(String, Vec<[f64; 2]>, Vec<[f
     let py = |y: f64| t + (y1 - y) / (y1 - y0) * (h - t - b);
     let mut o = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}' font-family='sans-serif' font-size='11'>");
     o += &format!("<rect x='{l}' y='{t}' width='{}' height='{}' fill='none' stroke='#999'/>", w - l - r, h - t - b);
-    for k in 0..=4 {
-        let (xv, yv) = (x0 + (x1 - x0) * k as f64 / 4.0, y0 + (y1 - y0) * k as f64 / 4.0);
-        o += &format!("<text x='{:.1}' y='{}' text-anchor='middle'>{}</text>", px(xv), h - b + 14.0, num(xv));
-        o += &format!("<text x='{}' y='{:.1}' text-anchor='end'>{}</text>", l - 4.0, py(yv) + 4.0, num(yv));
-    }
+    for xv in nice_ticks(x0, x1, 5) { o += &format!("<text x='{:.1}' y='{}' text-anchor='middle'>{}</text>", px(xv), h - b + 14.0, num(xv)); }
+    for yv in nice_ticks(y0, y1, 5) { o += &format!("<text x='{}' y='{:.1}' text-anchor='end'>{}</text>", l - 4.0, py(yv) + 4.0, num(yv)); }
     o += &format!("<text x='{}' y='{}' text-anchor='middle'>{}</text>", l + (w - l - r) / 2.0, h - 6.0, esc(&if log_x { format!("{x_label} (log10)") } else { x_label.to_string() }));
     for (i, (name, data, curve)) in series.iter().enumerate() {
         let c = COLORS[i % COLORS.len()];
@@ -44,6 +52,180 @@ fn svg_plot(x_label: &str, log_x: bool, series: &[(String, Vec<[f64; 2]>, Vec<[f
         o += &format!("<line x1='{}' y1='{ly}' x2='{}' y2='{ly}' stroke='{c}' stroke-width='2'/><text x='{}' y='{}'>{}</text>", w - r + 10.0, w - r + 28.0, w - r + 32.0, ly + 4.0, esc(name));
     }
     o + "</svg>"
+}
+
+/// A small SVG chart: lines, dots, bars and reference lines on linear axes, with an optional title and legend.
+#[derive(Default)]
+struct Chart {
+    w: f64,
+    h: f64,
+    title: String,
+    x_label: String,
+    y_label: String,
+    /// (points, colour, dashed, name for the legend)
+    lines: Vec<(Vec<[f64; 2]>, String, bool, String)>,
+    /// (points, colour, radius, name)
+    dots: Vec<(Vec<[f64; 2]>, String, f64, String)>,
+    /// (centre, height, width), one colour
+    bars: Vec<(f64, f64, f64)>,
+    bar_color: String,
+    /// horizontal and vertical reference lines: (position, colour, dashed)
+    hlines: Vec<(f64, String, bool)>,
+    vlines: Vec<(f64, String, bool)>,
+    zero_y: bool,
+}
+
+impl Chart {
+    fn new(w: f64, h: f64, x_label: &str, y_label: &str) -> Chart {
+        Chart { w, h, x_label: x_label.into(), y_label: y_label.into(), ..Default::default() }
+    }
+
+    fn svg(&self) -> String {
+        let legend: Vec<(&str, &str)> = self.lines.iter().map(|l| (l.3.as_str(), l.1.as_str())).chain(self.dots.iter().map(|d| (d.3.as_str(), d.1.as_str())))
+            .filter(|l| !l.0.is_empty()).collect();
+        let (l, r, t, b) = (58.0, if legend.is_empty() { 12.0 } else { 110.0 }, if self.title.is_empty() { 10.0 } else { 26.0 }, 40.0);
+        let mut xs: Vec<f64> = vec![];
+        let mut ys: Vec<f64> = vec![];
+        for (pts, ..) in &self.lines { for p in pts { xs.push(p[0]); ys.push(p[1]); } }
+        for (pts, ..) in &self.dots { for p in pts { xs.push(p[0]); ys.push(p[1]); } }
+        for &(x, hgt, wd) in &self.bars { xs.push(x - wd / 2.0); xs.push(x + wd / 2.0); ys.push(hgt); ys.push(0.0); }
+        for (y, ..) in &self.hlines { ys.push(*y); }
+        for (x, ..) in &self.vlines { xs.push(*x); }
+        if self.zero_y { ys.push(0.0); }
+        xs.retain(|v| v.is_finite());
+        ys.retain(|v| v.is_finite());
+        if xs.is_empty() || ys.is_empty() { return String::new(); }
+        let (mut x0, mut x1) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        let (mut y0, mut y1) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        if x1 <= x0 { x0 -= 0.5; x1 += 0.5; }
+        if y1 <= y0 { y0 -= 0.5; y1 += 0.5; }
+        let (px_, py_) = (0.03 * (x1 - x0), 0.05 * (y1 - y0));
+        (x0, x1) = (x0 - px_, x1 + px_);
+        y1 += py_;
+        if self.zero_y && y0 >= -1e-6 * (y1 - y0).abs().max(1e-12) { y0 = 0.0; } else { y0 -= py_; }
+        let (w, h) = (self.w, self.h);
+        let px = |x: f64| l + (x - x0) / (x1 - x0) * (w - l - r);
+        let py = |y: f64| t + (y1 - y) / (y1 - y0) * (h - t - b);
+        let mut o = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}' font-family='sans-serif' font-size='11'>");
+        if !self.title.is_empty() { o += &format!("<text x='{l}' y='15' font-weight='bold'>{}</text>", esc(&self.title)); }
+        o += &format!("<rect x='{l}' y='{t}' width='{}' height='{}' fill='none' stroke='#999'/>", w - l - r, h - t - b);
+        for xv in nice_ticks(x0, x1, 5) {
+            o += &format!("<line x1='{:.1}' x2='{:.1}' y1='{}' y2='{}' stroke='#999'/>", px(xv), px(xv), h - b, h - b + 3.0);
+            o += &format!("<text x='{:.1}' y='{}' text-anchor='middle'>{}</text>", px(xv), h - b + 14.0, num(xv));
+        }
+        for yv in nice_ticks(y0, y1, 5) {
+            o += &format!("<line x1='{}' x2='{}' y1='{:.1}' y2='{:.1}' stroke='#999'/>", l - 3.0, l, py(yv), py(yv));
+            o += &format!("<text x='{}' y='{:.1}' text-anchor='end'>{}</text>", l - 5.0, py(yv) + 4.0, num(yv));
+        }
+        o += &format!("<text x='{}' y='{}' text-anchor='middle'>{}</text>", l + (w - l - r) / 2.0, h - 6.0, esc(&self.x_label));
+        o += &format!("<text transform='translate(12,{:.1}) rotate(-90)' text-anchor='middle'>{}</text>", t + (h - t - b) / 2.0, esc(&self.y_label));
+        let dash = |d: bool| if d { " stroke-dasharray='5,3'" } else { "" };
+        for &(x, hgt, wd) in &self.bars {
+            let (a, z) = (px(x - wd * 0.45), px(x + wd * 0.45));
+            o += &format!("<rect x='{a:.1}' y='{:.1}' width='{:.1}' height='{:.1}' fill='{}' opacity='0.8'/>", py(hgt), (z - a).max(0.5), (py(0.0) - py(hgt)).max(0.0), self.bar_color);
+        }
+        for (y, c, d) in &self.hlines { o += &format!("<line x1='{l}' x2='{}' y1='{:.1}' y2='{:.1}' stroke='{c}'{}/>", w - r, py(*y), py(*y), dash(*d)); }
+        for (x, c, d) in &self.vlines { o += &format!("<line y1='{t}' y2='{}' x1='{:.1}' x2='{:.1}' stroke='{c}'{}/>", h - b, px(*x), px(*x), dash(*d)); }
+        for (pts, c, d, _) in &self.lines {
+            let p: Vec<String> = pts.iter().filter(|p| p[0].is_finite() && p[1].is_finite()).map(|p| format!("{:.1},{:.1}", px(p[0]), py(p[1]))).collect();
+            if !p.is_empty() { o += &format!("<polyline fill='none' stroke='{c}' stroke-width='2'{} points='{}'/>", dash(*d), p.join(" ")); }
+        }
+        for (pts, c, rad, _) in &self.dots {
+            for p in pts.iter().filter(|p| p[0].is_finite() && p[1].is_finite()) { o += &format!("<circle cx='{:.1}' cy='{:.1}' r='{rad}' fill='{c}' fill-opacity='0.75'/>", px(p[0]), py(p[1])); }
+        }
+        for (i, (name, c)) in legend.iter().enumerate() {
+            let ly = t + 12.0 + 16.0 * i as f64;
+            o += &format!("<line x1='{}' y1='{ly}' x2='{}' y2='{ly}' stroke='{c}' stroke-width='3'/><text x='{}' y='{}'>{}</text>", w - r + 8.0, w - r + 24.0, w - r + 28.0, ly + 4.0, esc(name));
+        }
+        o + "</svg>"
+    }
+}
+
+/// x as drawn for free parameter `log`: log10 on a log scale.
+fn on_scale(log: bool, x: f64) -> f64 { if log { if x > 0.0 { x.log10() } else { f64::NAN } } else { x } }
+fn axis_name(label: &str, log: bool) -> String { if log { format!("{label} (log10)") } else { label.to_string() } }
+
+/// Profile plots: all together (against log10 of value / best value), then one per parameter.
+fn profile_section(c: &Compiled, s: &FitSummary, p: &ProfileResult) -> String {
+    let mut o = String::from("<h2>Profile likelihoods</h2><p class='note'>Each parameter is moved step by step while the others are re-fitted. \
+        Where the curve crosses the dashed line, the fit is clearly worse: that is where the 95% interval ends. A steep, narrow valley means \
+        a well-determined parameter; a wide or open one, a poorly determined one.</p>");
+    if let Some(d) = p.better { o += &format!("<p class='a'>A profile found a fit {} better than this one: the fit was not at the best values.</p>", num(d)); }
+    let mut all = Chart::new(760.0, 320.0, "log10(value / best value)", "worse by (-log L)");
+    all.zero_y = true;
+    all.hlines.push((p.threshold, "#b26a00".into(), true));
+    for (i, v) in p.params.iter().enumerate() {
+        let best = c.free[v.free_index].unscale(s.theta[v.free_index]);
+        if !(best > 0.0) { continue; }
+        let pts = v.points.iter().filter(|q| q[0] > 0.0).map(|q| [(q[0] / best).log10(), q[1]]).collect();
+        all.lines.push((pts, COLORS[i % COLORS.len()].into(), false, v.label.clone()));
+    }
+    if p.params.len() > 1 { all.title = "All parameters together".into(); o += &all.svg(); }
+    o += "<div>";
+    for (i, v) in p.params.iter().enumerate() {
+        let f = c.free_param(v.free_index);
+        let mut ch = Chart::new(370.0, 230.0, &axis_name(&v.label, f.log), "worse by");
+        ch.zero_y = true;
+        ch.title = format!("{}: {} ({} to {})", v.label, v.verdict.kind.label(), num(v.verdict.lower), num(v.verdict.upper));
+        ch.hlines.push((p.threshold, "#b26a00".into(), true));
+        ch.vlines.push((on_scale(f.log, f.unscale(s.theta[v.free_index])), "#888".into(), true));
+        ch.lines.push((v.points.iter().map(|q| [on_scale(f.log, q[0]), q[1]]).collect(), COLORS[i % COLORS.len()].into(), false, String::new()));
+        o += &format!("<span style='display:inline-block'>{}</span>", ch.svg());
+        if let Some(n) = &v.note { o += &format!("<p class='note'>{}: {}</p>", esc(&v.label), esc(n)); }
+    }
+    o + "</div>"
+}
+
+/// Bootstrap: the table, a histogram per parameter, and the scatter of each pair (up to four parameters).
+fn bootstrap_section(c: &Compiled, s: &FitSummary, b: &BootResult) -> String {
+    let mut o = format!("<h2>Bootstrap</h2><p class='note'>The fit was repeated on {} new data sets, {}; {} replicates were used{}. \
+        The spread of the estimates gives the intervals.</p>",
+        b.n_used + b.n_failed, if b.parametric { "simulated from the fit with its noise (parametric)" } else { "drawn from the measurements (resampled)" },
+        b.n_used, if b.n_failed > 0 { format!(", {} failed", b.n_failed) } else { String::new() });
+    o += "<table><tr><th>Parameter</th><th>Median</th><th>95% interval</th><th></th></tr>";
+    for v in &b.params {
+        o += &format!("<tr><td>{}</td><td class='n'>{}</td><td>{} to {}</td><td class='a'>{}</td></tr>", esc(&v.label), num(v.median), num(v.lower), num(v.upper),
+                      if v.at_bound { "at a bound: the interval can look narrower than it is" } else { "" });
+    }
+    o += "</table><div>";
+    for (i, v) in b.params.iter().enumerate() {
+        let f = c.free_param(v.free_index);
+        let xs: Vec<f64> = v.values.iter().map(|&x| on_scale(f.log, x)).filter(|x| x.is_finite()).collect();
+        if xs.len() < 2 { continue; }
+        let (lo, hi) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        let nb = 24usize;
+        let bw = ((hi - lo) / nb as f64).max(1e-12);
+        let mut counts = vec![0usize; nb];
+        for x in &xs { counts[(((x - lo) / bw) as usize).min(nb - 1)] += 1; }
+        let mut ch = Chart::new(370.0, 230.0, &axis_name(&v.label, f.log), "replicates");
+        ch.title = format!("{}: median {}", v.label, num(v.median));
+        ch.zero_y = true;
+        ch.bar_color = COLORS[i % COLORS.len()].into();
+        ch.bars = counts.iter().enumerate().map(|(k, &n)| (lo + (k as f64 + 0.5) * bw, n as f64, bw)).collect();
+        ch.vlines.push((on_scale(f.log, f.unscale(s.theta[v.free_index])), "#D55E00".into(), false));
+        for x in [v.lower, v.upper] { ch.vlines.push((on_scale(f.log, x), "#666".into(), true)); }
+        o += &format!("<span style='display:inline-block'>{}</span>", ch.svg());
+    }
+    o += "</div><p class='note'>Solid line: the best fit. Dashed lines: the 95% interval.</p>";
+    let m = b.params.len();
+    if (2..=4).contains(&m) {
+        o += "<h3>Pairs</h3><div>";
+        for a in 0..m {
+            for bb in a + 1..m {
+                let (va, vb) = (&b.params[a], &b.params[bb]);
+                let (fa, fb) = (c.free_param(va.free_index), c.free_param(vb.free_index));
+                let mut ch = Chart::new(370.0, 260.0, &axis_name(&va.label, fa.log), &axis_name(&vb.label, fb.log));
+                ch.title = format!("{} against {}", vb.label, va.label);
+                ch.dots.push((va.values.iter().zip(&vb.values).map(|(&x, &y)| [on_scale(fa.log, x), on_scale(fb.log, y)]).collect(), "#0072B2".into(), 2.0, String::new()));
+                ch.dots.push((vec![[on_scale(fa.log, fa.unscale(s.theta[va.free_index])), on_scale(fb.log, fb.unscale(s.theta[vb.free_index]))]], "#D55E00".into(), 5.0, String::new()));
+                o += &format!("<span style='display:inline-block'>{}</span>", ch.svg());
+            }
+        }
+        o += "</div><p class='note'>Each blue dot is one replicate fit; orange is the best fit. A tilted or curved cloud means the two parameters trade off against each other.</p>";
+    } else if m > 4 {
+        o += "<p class='note'>Pair plots are left out with more than four parameters; the app shows any pair.</p>";
+    }
+    o
 }
 
 /// Label/value rows as a two-column table; the explanation shows on hover.
@@ -74,8 +256,8 @@ fn html_table(head: &[&str], rows: &[Vec<String>], tips: &[(&str, &str)], raw: O
 
 /// The report of the fit `s` of compiled problem `c` (with the quick and, if run, the profile uncertainty).
 /// `threads` is the number of worker threads the fit used, if known.
-pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quick>, profiles: Option<&ProfileResult>, effort: &str, seed: u64,
-            threads: Option<usize>) -> String {
+pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quick>, profiles: Option<&ProfileResult>, boot: Option<&BootResult>,
+            effort: &str, seed: u64, threads: Option<usize>) -> String {
     let mut o = String::from("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Calibration report</title><style>        body{font-family:sans-serif;max-width:960px;margin:24px auto;color:#222}td,th{padding:3px 10px;text-align:left;border-bottom:1px solid #ddd}        td.n{text-align:right;font-variant-numeric:tabular-nums}th[title],td[title]{cursor:help;text-decoration:underline dotted #999}        table{border-collapse:collapse;margin-bottom:8px}pre{background:#f6f6f6;padding:8px;overflow:auto}.w{color:#2e7d32}.a{color:#b26a00}.r{color:#c62828}        .note{color:#666;font-size:90%}dt{font-weight:bold;margin-top:6px}dd{margin-left:16px;color:#444}</style></head><body>");
     o += &format!("<h1>Calibration report</h1><p>{}</p>", crate::project::now_utc());
     let n = c.def.measurements.len();
@@ -137,6 +319,8 @@ pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quic
     for (l, _, tip) in &glossary { o += &format!("<dt>{}</dt><dd>{}</dd>", esc(l), esc(tip)); }
     for (h, tip) in tables::EST_TIPS { o += &format!("<dt>{}</dt><dd>{}</dd>", esc(h), esc(tip)); }
     o += &format!("<dt>Share</dt><dd>{}</dd></dl></details>", esc(tables::SHARE_TIP));
+    if let Some(p) = profiles { o += &profile_section(c, s, p); }
+    if let Some(b) = boot { o += &bootstrap_section(c, s, b); }
     o += "<h2>Data and model</h2>";
     for (i, d) in project.enabled() {
         let curves = c.curves(i, &s.theta).unwrap_or_default();
