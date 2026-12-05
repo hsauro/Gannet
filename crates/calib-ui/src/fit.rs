@@ -2,6 +2,7 @@
 //! residual plot on the right. The parameter grid edits the project; a fit runs on the project as compiled when
 //! Run is pressed, and its result stays tied to that compiled problem (shown as out of date after later edits).
 
+use crate::lower_plot::{self, LowerAction, View};
 use crate::{num, plots};
 use calib_core::{BootResult, Compiled, FitEvent, FitJob, FitSummary, Issue, Level, ModelInfo, ParamKind, PredCurve, ProfileResult, Project, Quick,
                  RunRecord, Step, Task, Verdict, VerdictKind};
@@ -90,6 +91,8 @@ pub struct FitWorkspace {
     pub(crate) pending: Option<FitAction>,
     /// Why Run could not start, shown under the Run row until the cause is fixed.
     run_hint: Option<RunHint>,
+    /// The plot under the fit plot: residuals, profiles or bootstrap, and its options.
+    pub(crate) lower: crate::lower_plot::LowerState,
 }
 
 /// Why a press of Run could not start a fit.
@@ -180,7 +183,8 @@ impl FitWorkspace {
         if let Some(t) = &mut self.profile_task {
             if t.is_running() { ctx.request_repaint_after(Duration::from_millis(150)); }
             match t.take() {
-                Some(Ok(p)) => { if let Some(r) = &mut self.result { r.profiles = Some(p); } }
+                // show the new profiles once; after that the plot stays where the user puts it
+                Some(Ok(p)) => { if let Some(r) = &mut self.result { r.profiles = Some(p); self.lower.view = crate::lower_plot::View::Profiles; } }
                 Some(Err(e)) => self.message = Some(format!("Profiles: {e}")),
                 None => {}
             }
@@ -188,7 +192,7 @@ impl FitWorkspace {
         if let Some(t) = &mut self.boot_task {
             if t.is_running() { ctx.request_repaint_after(Duration::from_millis(150)); }
             match t.take() {
-                Some(Ok(b)) => { if let Some(r) = &mut self.result { r.boot = Some(b); } }
+                Some(Ok(b)) => { if let Some(r) = &mut self.result { r.boot = Some(b); self.lower.view = crate::lower_plot::View::Bootstrap; } }
                 Some(Err(e)) => self.message = Some(format!("Bootstrap: {e}")),
                 None => {}
             }
@@ -558,16 +562,30 @@ impl FitWorkspace {
                 });
             }
         });
-        match plots::dataset_plots(&c, self.dataset, &theta) {
-            Ok((ps, rs, x)) => {
-                let h = ui.available_height();
-                plots::fit_plot(ui, "calib_fit_plot", (h * 0.64).max(160.0), &ps, &x, "concentration");
-                ui.add_space(6.0);
-                ui.strong("Residuals");
-                let h = ui.available_height();
-                plots::residual_plot(ui, "calib_residual_plot", h.max(100.0), &rs, &x);
+        let data = plots::dataset_plots(&c, self.dataset, &theta);
+        let total = ui.available_height();
+        if !self.lower.enlarged {
+            match &data {
+                Ok((ps, _, x)) => plots::fit_plot(ui, "calib_fit_plot", (total * self.lower.split - 24.0).max(140.0), ps, x, "concentration"),
+                Err(e) => { ui.colored_label(ui.visuals().error_fg_color, format!("Simulation failed: {e}")); }
             }
-            Err(e) => { ui.colored_label(ui.visuals().error_fg_color, format!("Simulation failed: {e}")); }
+            lower_plot::divider(ui, &mut self.lower, total);
+        }
+        lower_plot::header(ui, &mut self.lower, self.result.as_ref());
+        ui.add_space(4.0);
+        let act = match self.lower.view {
+            View::Residuals => {
+                if let Ok((_, rs, x)) = &data { plots::residual_plot(ui, "calib_residual_plot", ui.available_height().max(100.0), rs, x); }
+                LowerAction::None
+            }
+            View::Profiles => lower_plot::profiles(ui, &self.lower, self.result.as_ref(), progress_of(&self.profile_task)),
+            View::Bootstrap => lower_plot::bootstrap(ui, &self.lower, self.result.as_ref(), progress_of(&self.boot_task)),
+        };
+        let ctx = ui.ctx().clone();
+        match act {
+            LowerAction::RunProfiles => self.start_profiles(&ctx),
+            LowerAction::RunBootstrap => self.start_bootstrap(&ctx),
+            LowerAction::None => {}
         }
     }
 
@@ -692,4 +710,9 @@ fn stat_chip(ui: &mut egui::Ui, label: &str, v: f64, tip: &str) {
                 ui.label(egui::RichText::new(num(v)).strong().size(15.0));
             });
         }).response.on_hover_text(tip);
+}
+
+/// (done, total) of a running task, for the lower plot's progress line.
+fn progress_of<T: Send + 'static>(t: &Option<Task<T>>) -> Option<(usize, usize)> {
+    t.as_ref().filter(|t| t.is_running()).map(|t| (t.progress.starts_done.load(Ordering::Relaxed), t.progress.starts_total.load(Ordering::Relaxed)))
 }

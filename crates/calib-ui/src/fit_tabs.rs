@@ -5,7 +5,7 @@ use crate::fit::{FitWorkspace, verdict_label};
 use crate::{num, series_color};
 use calib_core::uncertainty::{profiles, run_bootstrap};
 use calib_core::{Band, ParamKind, Project, Task};
-use egui_plot::{BarChart, Bar, HLine, Legend, Line, LineStyle, Plot, Points};
+use egui_plot::{Legend, Line, LineStyle, Plot, Points};
 use elegance::{Accent, Button, ButtonSize, Checkbox};
 use std::sync::atomic::Ordering;
 
@@ -50,34 +50,29 @@ impl FitWorkspace {
     // -------------------------------------------------------------- Uncertainty
 
     pub(crate) fn uncertainty(&mut self, ui: &mut egui::Ui, project: &Project) {
-        let Some(r) = &self.result else { ui.label("Run a fit first. Its uncertainty is checked here."); return };
-        let c = r.compiled.clone();
+        if self.result.is_none() { ui.label("Run a fit first. Its uncertainty is checked here."); return; }
         let ctx = ui.ctx().clone();
 
         ui.strong("Profile likelihoods");
         ui.weak("Each parameter is moved step by step while the others are re-fitted. Where the fit gets clearly worse, the 95% interval ends. \
                  This replaces the quick verdicts with more reliable ones.");
         if task_row(ui, &self.profile_task, "Check with profiles", "walks") { self.start_profiles(&ctx); }
+        let mut show = None;
         if let Some(p) = self.result.as_ref().and_then(|r| r.profiles.as_ref()) {
             if let Some(d) = p.better { ui.colored_label(ui.visuals().warn_fg_color, format!("A profile found a fit {} better than this one: run a more thorough fit.", num(d))); }
-            let dark = ui.visuals().dark_mode;
-            for (i, v) in p.params.iter().enumerate() {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.strong(&v.label);
-                    verdict_label(ui, v.verdict.kind);
-                    ui.weak(format!("95%: {} to {}", num(v.verdict.lower), num(v.verdict.upper)));
-                });
-                if let Some(n) = &v.note { ui.weak(n); }
-                let f = c.free_param(v.free_index);
-                let pts: Vec<[f64; 2]> = v.points.iter().map(|q| [if f.log { q[0].log10() } else { q[0] }, q[1]]).collect();
-                let warn = ui.visuals().warn_fg_color;
-                Plot::new(("calib_profile", i)).height(110.0).allow_drag(false).allow_zoom(false).allow_scroll(false)
-                    .x_axis_label(if f.log { format!("{} (log10)", v.label) } else { v.label.clone() }).y_axis_label("worse by")
-                    .show(ui, |pl| {
-                        pl.hline(HLine::new("95% threshold", p.threshold).color(warn).style(LineStyle::dashed_dense()));
-                        pl.line(Line::new(v.label.clone(), pts).color(series_color(i, dark)).width(2.0));
-                    });
+            egui::Grid::new("calib_prof_table").striped(true).num_columns(3).spacing([20.0, 6.0]).show(ui, |ui| {
+                ui.strong("Parameter"); ui.strong("95% interval"); ui.strong("Verdict"); ui.end_row();
+                for v in &p.params {
+                    ui.label(&v.label);
+                    ui.label(format!("{} to {}", num(v.verdict.lower), num(v.verdict.upper)));
+                    let l = verdict_label(ui, v.verdict.kind);
+                    if let Some(n) = &v.note { l.on_hover_text(n); }
+                    ui.end_row();
+                }
+            });
+            for v in p.params.iter().filter(|v| v.note.is_some()) { ui.weak(format!("{}: {}", v.label, v.note.as_deref().unwrap_or(""))); }
+            if ui.add(Button::new("Show the profile plots").size(ButtonSize::Small).outline()).on_hover_text("Under the fit plot, on the right").clicked() {
+                show = Some(crate::lower_plot::View::Profiles);
             }
         }
 
@@ -98,28 +93,23 @@ impl FitWorkspace {
         if task_row(ui, &self.boot_task, "Run the bootstrap", "replicates") { self.start_bootstrap(&ctx); }
         if let Some(b) = self.result.as_ref().and_then(|r| r.boot.as_ref()) {
             ui.weak(format!("{} replicates used{}.", b.n_used, if b.n_failed > 0 { format!(", {} failed", b.n_failed) } else { String::new() }));
-            let dark = ui.visuals().dark_mode;
-            for (i, v) in b.params.iter().enumerate() {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.strong(&v.label);
-                    ui.label(format!("median {}, 95%: {} to {}", num(v.median), num(v.lower), num(v.upper)));
-                });
-                if v.at_bound { ui.colored_label(ui.visuals().warn_fg_color, "The fit is at a bound: this interval can look narrower than it is. Check the profile."); }
-                let f = c.free_param(v.free_index);
-                let xs: Vec<f64> = v.values.iter().map(|&x| if f.log { x.log10() } else { x }).filter(|x| x.is_finite()).collect();
-                if xs.len() < 2 { continue; }
-                let (lo, hi) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
-                let nb = 20usize;
-                let w = ((hi - lo) / nb as f64).max(1e-12);
-                let mut counts = vec![0usize; nb];
-                for x in &xs { counts[(((x - lo) / w) as usize).min(nb - 1)] += 1; }
-                let bars: Vec<Bar> = counts.iter().enumerate().map(|(k, &n)| Bar::new(lo + (k as f64 + 0.5) * w, n as f64).width(w * 0.9)).collect();
-                Plot::new(("calib_boot", i)).height(100.0).include_y(0.0).allow_drag(false).allow_zoom(false).allow_scroll(false)
-                    .x_axis_label(if f.log { format!("{} (log10)", v.label) } else { v.label.clone() })
-                    .show(ui, |pl| pl.bar_chart(BarChart::new(v.label.clone(), bars).color(series_color(i, dark))));
+            egui::Grid::new("calib_boot_table").striped(true).num_columns(3).spacing([20.0, 6.0]).show(ui, |ui| {
+                ui.strong("Parameter"); ui.strong("Median"); ui.strong("95% interval"); ui.end_row();
+                for v in &b.params {
+                    ui.label(&v.label);
+                    ui.label(num(v.median));
+                    if v.at_bound {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("{} to {} (at a bound)", num(v.lower), num(v.upper)))
+                            .on_hover_text("The fit is at a bound: this interval can look narrower than it is. Check the profile.");
+                    } else { ui.label(format!("{} to {}", num(v.lower), num(v.upper))); }
+                    ui.end_row();
+                }
+            });
+            if ui.add(Button::new("Show the bootstrap plots").size(ButtonSize::Small).outline()).on_hover_text("Under the fit plot, on the right").clicked() {
+                show = Some(crate::lower_plot::View::Bootstrap);
             }
         }
+        if let Some(v) = show { self.lower.view = v; self.lower.enlarged = false; }
         let _ = project;
     }
 

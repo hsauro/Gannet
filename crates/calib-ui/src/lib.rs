@@ -6,6 +6,7 @@
 mod fit;
 mod fit_detail;
 mod fit_tabs;
+mod lower_plot;
 mod palette;
 mod petab_view;
 mod plots;
