@@ -19,7 +19,8 @@ serde_json = "1"
 rfd = "0.17"
 # Same versions as Hwacha, so calib-ui can later be embedded there.
 egui = "0.37"
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+# clipboard: Ctrl+C / Ctrl+V / Ctrl+X in text boxes (arboard); off with default-features = false
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui-elegance = "0.21"
 egui_plot = "0.38"
 calib-core = { path = "crates/calib-core" }

@@ -139,7 +139,11 @@ impl Calibration {
             ui.horizontal(|ui| {
                 let mut m = match self.mode { Mode::Setup => 0, Mode::Fit => 1, Mode::Petab => 2 };
                 let before = m;
-                ui.add(SegmentedControl::new(&mut m, ["Setup", "Fit"]));
+                // large, filled and wide: the switch between the two ways of working must not go unnoticed
+                ui.allocate_ui(egui::vec2(320.0, 40.0), |ui| {
+                    ui.add(SegmentedControl::new(&mut m, ["Setup", "Fit"]).size(elegance::SegmentedSize::Large)
+                        .accent(elegance::Accent::Blue).fill().id_salt("calib_mode_switch"));
+                });
                 if m != before { self.mode = if m == 1 && ok { Mode::Fit } else { Mode::Setup }; }
                 ui.add_space(12.0);
                 if ok { ui.weak(self.summary_line()); }
@@ -240,6 +244,29 @@ impl Calibration {
         format!("{sets} data set{} - {n} measurements - {} measured quantit{} - {est} parameter{} to estimate",
                 if sets == 1 { "" } else { "s" }, q.len(), if q.len() == 1 { "y" } else { "ies" }, if est == 1 { "" } else { "s" })
     }
+}
+
+/// A right-click menu for a text box: Cut, Copy, Paste (editable boxes) and Select all. The clipboard actions
+/// give the box its focus back and send egui's own clipboard commands, so they do what Ctrl+X / Ctrl+C / Ctrl+V do
+/// (in the browser too).
+pub fn text_context_menu(response: &egui::Response, text: &str, editable: bool) {
+    let id = response.id;
+    response.context_menu(|ui| {
+        let ctx = ui.ctx().clone();
+        let selected = egui::TextEdit::load_state(&ctx, id).and_then(|s| s.cursor.char_range()).is_some_and(|r| r.primary.index != r.secondary.index);
+        let send = |c: egui::ViewportCommand| { response.request_focus(); ctx.send_viewport_cmd(c); };
+        if editable && ui.add_enabled(selected, egui::Button::new("Cut")).clicked() { send(egui::ViewportCommand::RequestCut); ui.close(); }
+        if ui.add_enabled(selected, egui::Button::new("Copy")).clicked() { send(egui::ViewportCommand::RequestCopy); ui.close(); }
+        if editable && ui.button("Paste").clicked() { send(egui::ViewportCommand::RequestPaste); ui.close(); }
+        ui.separator();
+        if ui.button("Select all").clicked() {
+            let mut s = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+            s.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(text)));
+            egui::TextEdit::store_state(&ctx, id, s);
+            response.request_focus();
+            ui.close();
+        }
+    });
 }
 
 /// Series colours (Okabe-Ito order), readable on the dark and light elegance palettes.

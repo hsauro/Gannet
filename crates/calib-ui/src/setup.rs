@@ -228,7 +228,8 @@ impl Setup {
             ui.label("Paste a table with a header row (comma, tab or semicolon separated).");
             ui.horizontal(|ui| { ui.label("Name"); ui.text_edit_singleline(&mut self.paste_name); });
             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut self.paste_text).code_editor().desired_rows(12).desired_width(f32::INFINITY));
+                let r = ui.add(egui::TextEdit::multiline(&mut self.paste_text).code_editor().desired_rows(12).desired_width(f32::INFINITY));
+                crate::text_context_menu(&r, &self.paste_text, true);
             });
             if ui.add(Button::new("Add data set")).clicked() {
                 match Dataset::parse(&self.paste_text, &self.paste_name, "pasted") {
@@ -475,6 +476,7 @@ fn measured_lines(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, species: &[Str
                 ui.horizontal(|ui| {
                     ui.label("Expression");
                     let r = ui.add(egui::TextEdit::singleline(&mut c.expr).code_editor().desired_width(260.0).hint_text("for example S1 + S2"));
+                    crate::text_context_menu(&r, &c.expr, true);
                     // compile only when the user is done typing
                     if r.lost_focus() || (r.changed() && !r.has_focus()) { changed = true; }
                     if r.changed() { ui.ctx().request_repaint(); }

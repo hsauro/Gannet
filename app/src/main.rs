@@ -145,7 +145,9 @@ impl App {
 
 /// The standalone model editor: a plain monospace text editor (syntax highlighting comes later).
 fn editor(ui: &mut egui::Ui, text: &mut String) -> bool {
-    ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY).desired_rows(30).lock_focus(true)).changed()
+    let r = ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY).desired_rows(30).lock_focus(true));
+    calib_ui::text_context_menu(&r, text, true);
+    r.changed()
 }
 
 impl eframe::App for App {
