@@ -305,7 +305,7 @@ impl FitWorkspace {
         // Statistics and Estimates tabs
         let n = r.compiled.def.measurements.len();
         let k = r.compiled.free.len();
-        let (aic, aicc, bic) = crate::fit_detail::criteria(s.nllh, n, k);
+        let (aic, aicc, bic) = calib_core::tables::criteria(s.nllh, n, k);
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;

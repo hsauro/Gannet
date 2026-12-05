@@ -279,16 +279,7 @@ pub fn series_color(i: usize, dark: bool) -> egui::Color32 {
     egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-/// A number for a table cell: 4 significant digits, scientific outside 1e-3..1e5.
-pub fn num(v: f64) -> String {
-    if !v.is_finite() { return "-".into(); }
-    let a = v.abs();
-    if a == 0.0 { return "0".into(); }
-    if !(1e-3..1e5).contains(&a) { return format!("{v:.3e}"); }
-    let digits = (3 - a.log10().floor() as i32).max(0) as usize;
-    let s = format!("{v:.digits$}");
-    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
-}
+pub use calib_core::num;
 
 /// Colour for a check level.
 fn level_color(ui: &egui::Ui, l: Level) -> egui::Color32 {

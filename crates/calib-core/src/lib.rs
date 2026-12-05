@@ -15,6 +15,7 @@ pub mod model;
 pub mod petab;
 pub mod project;
 pub mod report;
+pub mod tables;
 pub mod uncertainty;
 
 pub use compile::{Axis, Compiled, FitStats, FreeParam, SeriesStats, Issue, Level, ParamKind, Quick, RunInfo, Step, Verdict, VerdictKind, check, compile, condition_summaries, suggest};
@@ -23,6 +24,17 @@ pub use job::{Effort, FitConfig, cores, default_threads, method_label, status_te
 pub use model::ModelInfo;
 pub use project::{FitSettings, GlobalSearch, LocalMethod, ParamSetting, Project, RunRecord};
 pub use uncertainty::{Band, BootResult, PredCurve, ProfileResult};
+
+/// A number for a table cell: 4 significant digits, scientific outside 1e-3..1e5.
+pub fn num(v: f64) -> String {
+    if !v.is_finite() { return "-".into(); }
+    let a = v.abs();
+    if a == 0.0 { return "0".into(); }
+    if !(1e-3..1e5).contains(&a) { return format!("{v:.3e}"); }
+    let digits = (3 - a.log10().floor() as i32).max(0) as usize;
+    let s = format!("{v:.digits$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+}
 
 /// Antimony text to SBML, with the parser's messages as the error.
 pub fn antimony_to_sbml(source: &str) -> Result<String, String> {
