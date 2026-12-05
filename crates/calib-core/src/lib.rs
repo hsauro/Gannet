@@ -1,13 +1,24 @@
 //! Model calibration core: everything except drawing.
 //!
-//! M0 holds a built-in demo problem ([`demo`]) and the background fit runner ([`job`]). The project
-//! model and the compiler from data sets and connections to the engine's `ProblemDef` come in M1.
+//! - [`model`]: what the screens need from an Antimony model.
+//! - [`data`]: data sets, column roles and role guessing.
+//! - [`project`]: the saved project (model, data, connections, parameter settings).
+//! - [`compile`]: project to the engine's fitting problem, the Setup checks, verdicts and Suggest.
+//! - [`job`]: multistart fits on background threads.
+//! - [`demo`]: the example project.
 
+pub mod compile;
+pub mod data;
 pub mod demo;
 pub mod job;
+pub mod model;
+pub mod project;
 
-pub use demo::{Demo, Observed};
+pub use compile::{Compiled, FreeParam, Issue, Level, ParamKind, Step, Verdict, VerdictKind, check, compile, suggest};
+pub use data::{Column, Dataset, Role};
 pub use job::{Effort, FitEvent, FitJob, FitSummary, Progress};
+pub use model::ModelInfo;
+pub use project::{ParamSetting, Project};
 
 /// Antimony text to SBML, with the parser's messages as the error.
 pub fn antimony_to_sbml(source: &str) -> Result<String, String> {

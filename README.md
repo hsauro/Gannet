@@ -27,6 +27,10 @@ cargo run -p calib-app --release
 
 ## Status
 
-M0: the Fit workspace on a built-in demo problem (two-step decay, k1 and k2 fitted
-to simulated S1 and S2 time courses). Run fits on worker threads with the best fit
-so far drawn live; Stop ends the run cleanly.
+M1 (level 0, end to end): Setup with Model (editor, errors, quick simulation),
+Data (CSV/TSV import or paste, roles guessed per column) and Connect data to model
+("Column S1 is S1", errors from a column or estimated); the Fit workspace with the
+parameter grid and its tools (Suggest, Set ranges, Use fitted as new start, ...),
+Quick/Thorough/Very thorough fits on worker threads, fit and residual plots,
+Fisher-based verdicts; projects saved as one `.calib` JSON file. File > Open
+example loads a complete project.

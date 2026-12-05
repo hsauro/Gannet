@@ -1,282 +1,384 @@
-﻿//! The Fit workspace: summary bar; tabs over the always-visible parameter grid and Run on the left; the fit
-//! plot over the residual plot on the right.
+﻿//! The Fit workspace: tabs over the always-visible parameter grid and Run on the left; the fit plot over the
+//! residual plot on the right. The parameter grid edits the project; a fit runs on the project as compiled when
+//! Run is pressed, and its result stays tied to that compiled problem (shown as out of date after later edits).
 
 use crate::{num, plots};
-use calib_core::{Demo, Effort, FitEvent, FitJob, FitSummary};
+use calib_core::{Compiled, Effort, FitEvent, FitJob, FitSummary, Issue, Level, ModelInfo, ParamKind, Project, Step, Verdict, VerdictKind};
 use elegance::{Accent, Button, ButtonSize, Checkbox, SegmentedControl, TabBar};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 const TABS: [&str; 4] = ["Results", "Uncertainty", "Predict", "Runs"];
 
-/// One row of the parameter grid. Values are in model units; `log` says the optimizer works in log10.
-struct ParamRow {
-    id: String,
-    estimate: bool,
-    start: f64,
-    lower: f64,
-    upper: f64,
-    log: bool,
-    fitted: Option<f64>,
+struct FitResult {
+    compiled: Arc<Compiled>,
+    rev: u64,
+    summary: FitSummary,
+    verdicts: Result<Vec<Option<Verdict>>, String>,
 }
 
-impl ParamRow {
-    fn to_scale(&self, v: f64) -> f64 { if self.log { v.log10() } else { v } }
-    fn from_scale(&self, x: f64) -> f64 { if self.log { 10f64.powf(x) } else { x } }
+impl FitResult {
+    fn value(&self, id: &str) -> Option<f64> {
+        let k = self.compiled.free.iter().position(|f| f.id == id)?;
+        Some(self.compiled.free[k].unscale(self.summary.theta[k]))
+    }
+    fn verdict(&self, id: &str) -> Option<Verdict> {
+        let k = self.compiled.free.iter().position(|f| f.id == id)?;
+        self.verdicts.as_ref().ok()?.get(k).copied().flatten()
+    }
 }
 
+#[derive(Default)]
 pub struct FitWorkspace {
-    demo: Result<Demo, String>,
-    rows: Vec<ParamRow>,
-    effort: usize,
     tab: usize,
     filter: String,
     ticked_first: bool,
-    job: Option<FitJob>,
-    summary: Option<FitSummary>,
-    /// What the plots show: "start values" or "best fit so far" / "best fit".
-    showing: &'static str,
-    curves: Vec<Vec<[f64; 2]>>,
-    residuals: Vec<Vec<[f64; 2]>>,
+    job: Option<(FitJob, Arc<Compiled>)>,
+    job_rev: u64,
+    live: Option<(Arc<Compiled>, Vec<f64>)>,
+    result: Option<FitResult>,
+    dataset: usize,
     message: Option<String>,
+    note: Option<String>,
     seed: u64,
-}
-
-impl Default for FitWorkspace {
-    fn default() -> Self { Self::new() }
+    range_edit: Option<String>,
+    ranges_open: bool,
+    ranges_factor: f64,
 }
 
 impl FitWorkspace {
-    pub fn new() -> Self {
-        let demo = Demo::new();
-        let rows = demo.as_ref().map(|d| d.params().into_iter().map(|(id, lower, upper, start)| ParamRow {
-            id, estimate: true, start, lower, upper, log: true, fitted: None,
-        }).collect()).unwrap_or_default();
-        let mut w = FitWorkspace {
-            demo, rows, effort: 1, tab: 0, filter: String::new(), ticked_first: false, job: None, summary: None,
-            showing: "start values", curves: vec![], residuals: vec![], message: None, seed: 0,
-        };
-        w.show_theta(&w.start_theta(), "start values");
-        w
-    }
-
-    fn start_theta(&self) -> Vec<f64> { self.rows.iter().filter(|r| r.estimate).map(|r| r.to_scale(r.start)).collect() }
-
-    fn running(&self) -> bool { self.job.as_ref().is_some_and(|j| j.is_running()) }
-
-    /// Recompute the curves and residuals at theta (free parameters on their scales).
-    fn show_theta(&mut self, theta: &[f64], label: &'static str) {
-        let Ok(demo) = &self.demo else { return };
-        match demo.curves(theta).and_then(|c| Ok((c, demo.residuals(theta)?))) {
-            Ok((c, r)) => { (self.curves, self.residuals, self.showing) = (c, r, label); }
-            Err(e) => self.message = Some(format!("Simulation failed: {e}")),
-        }
-    }
-
-    fn set_fitted(&mut self, theta: &[f64]) {
-        let mut it = theta.iter();
-        for r in self.rows.iter_mut().filter(|r| r.estimate) {
-            if let Some(&x) = it.next() { r.fitted = Some(r.from_scale(x)); }
-        }
-    }
-
-    fn run(&mut self, ctx: &egui::Context) {
-        let Ok(demo) = &self.demo else { return };
-        self.seed += 1;
-        let wake_ctx = ctx.clone();
-        self.summary = None;
-        self.message = None;
-        for r in &mut self.rows { r.fitted = None; }
-        self.job = Some(FitJob::spawn(demo.problem.clone(), self.start_theta(), Effort::ALL[self.effort], self.seed,
-                                      move || wake_ctx.request_repaint()));
-    }
+    fn running(&self) -> bool { self.job.as_ref().is_some_and(|j| j.0.is_running()) }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        let Some(job) = &mut self.job else { return };
+        let Some((job, c)) = &mut self.job else { return };
         let events = job.poll();
         if job.is_running() { ctx.request_repaint_after(Duration::from_millis(100)); }
+        let c = c.clone();
         for e in events {
             match e {
-                FitEvent::Improved { theta, .. } => { self.set_fitted(&theta); self.show_theta(&theta, "best fit so far"); }
+                FitEvent::Improved { theta, .. } => self.live = Some((c.clone(), theta)),
                 FitEvent::Finished(s) => {
-                    let theta = s.theta.clone();
-                    self.set_fitted(&theta);
-                    self.show_theta(&theta, "best fit");
-                    self.summary = Some(s);
+                    let verdicts = c.verdicts(&s.theta);
+                    self.result = Some(FitResult { compiled: c.clone(), rev: self.job_rev, summary: s, verdicts });
+                    self.live = None;
                 }
-                FitEvent::Failed(m) => self.message = Some(m),
+                FitEvent::Failed(m) => { self.message = Some(m); self.live = None; }
             }
         }
     }
 
-    /// Draw the whole workspace into `ui`.
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    /// Returns true if the project changed.
+    pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, compiled: Option<Result<Arc<Compiled>, String>>,
+                rev: u64, issues: &[Issue]) -> bool {
         self.poll(ui.ctx());
-        if let Err(e) = &self.demo {
-            ui.colored_label(ui.visuals().error_fg_color, format!("The demo problem could not be built: {e}"));
-            return;
-        }
-        egui::Panel::top("calib_summary").show(ui, |ui| self.summary_bar(ui));
-        egui::Panel::left("calib_left").resizable(true).default_size(480.0).min_size(400.0).show(ui, |ui| {
-            egui::Panel::bottom("calib_params").resizable(true).default_size(320.0).min_size(240.0).show(ui, |ui| self.parameters(ui));
-            egui::CentralPanel::default().show(ui, |ui| self.tabs(ui));
+        if self.ranges_factor == 0.0 { self.ranges_factor = 100.0; }
+        let mut changed = false;
+        egui::Panel::left("calib_left").resizable(true).default_size(520.0).min_size(420.0).show(ui, |ui| {
+            egui::Panel::bottom("calib_params").resizable(true).default_size(380.0).min_size(240.0).show(ui, |ui| {
+                changed = self.parameters(ui, project, info, compiled.clone(), rev, issues);
+            });
+            egui::CentralPanel::default().show(ui, |ui| self.tabs(ui, project, rev));
         });
-        egui::CentralPanel::default().show(ui, |ui| self.plots(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.plots(ui, project, compiled));
+        changed |= self.windows(ui.ctx(), project);
+        changed
     }
 
-    fn summary_bar(&self, ui: &mut egui::Ui) {
-        let Ok(d) = &self.demo else { return };
-        let n_est = self.rows.iter().filter(|r| r.estimate).count();
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.strong("Demo problem");
-            ui.weak(format!("1 data set - {} measurements - {} measured quantities - {n_est} parameters to estimate",
-                            d.n_measurements(), d.outputs.len()));
-        });
-        ui.add_space(4.0);
-    }
-
-    fn tabs(&mut self, ui: &mut egui::Ui) {
+    fn tabs(&mut self, ui: &mut egui::Ui, project: &Project, rev: u64) {
         ui.add(TabBar::new(&mut self.tab, TABS));
         ui.add_space(8.0);
         egui::ScrollArea::vertical().id_salt("calib_tab_scroll").show(ui, |ui| match self.tab {
-            0 => self.results(ui),
+            0 => self.results(ui, project, rev),
             1 => { ui.weak("Profiles and bootstrap come in M3."); }
             2 => { ui.weak("Predictions with uncertainty bands come in M3."); }
             _ => { ui.weak("Run history comes in M3."); }
         });
     }
 
-    fn results(&mut self, ui: &mut egui::Ui) {
+    fn results(&mut self, ui: &mut egui::Ui, project: &Project, rev: u64) {
         if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); ui.add_space(6.0); }
-        if self.running() {
-            ui.label("Fitting. The plot shows the best fit found so far.");
-            return;
-        }
-        let Some(s) = &self.summary else {
-            ui.label("Press Run to fit k1 and k2 to the demo data.");
-            ui.weak("Start values can be changed in the grid below; the plot follows them.");
+        if self.running() { ui.label("Fitting. The plot shows the best fit found so far."); return; }
+        let Some(r) = &self.result else {
+            ui.label("Tick the parameters to estimate (or press Suggest), then press Run.");
+            ui.weak("The plot shows the model at the start values. Change a start value and the plot follows.");
             return;
         };
+        if r.rev != rev { ui.colored_label(ui.visuals().warn_fg_color, "The setup or the parameters changed since this fit. Run again to update it."); ui.add_space(4.0); }
+        let s = &r.summary;
         let found = format!("The best fit was found by {} of {} starts", s.n_at_best, s.objectives.len());
         if s.n_at_best >= 3 || s.n_at_best * 5 >= s.objectives.len() { ui.label(found); }
         else { ui.colored_label(ui.visuals().warn_fg_color, format!("{found}. Try a more thorough fit.")); }
         if s.stopped { ui.weak(format!("Stopped after {} of {} starts.", s.objectives.len(), s.n_starts)); }
         ui.add_space(6.0);
-        egui::Grid::new("calib_result_grid").striped(true).num_columns(2).show(ui, |ui| {
-            for r in self.rows.iter().filter(|r| r.estimate) {
-                ui.label(&r.id);
-                ui.label(r.fitted.map_or("-".into(), num));
+        if let Err(e) = &r.verdicts { ui.colored_label(ui.visuals().warn_fg_color, format!("No verdicts: {e}")); }
+        egui::Grid::new("calib_result_grid").striped(true).num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
+            ui.strong("Parameter"); ui.strong("Estimate (95% interval)"); ui.strong("Verdict"); ui.end_row();
+            for f in &r.compiled.free {
+                ui.label(&f.label);
+                let v = r.value(&f.id).unwrap_or(f64::NAN);
+                match r.verdict(&f.id) {
+                    Some(vd) => {
+                        ui.label(format!("{} ({} to {})", num(v), num(vd.lower), num(vd.upper)));
+                        verdict_label(ui, vd.kind);
+                    }
+                    None => { ui.label(num(v)); ui.weak(if f.kind == ParamKind::Noise { "noise level" } else { "-" }); }
+                }
                 ui.end_row();
             }
-            ui.label("objective (-log L)");
-            ui.label(num(s.nllh));
-            ui.end_row();
-            ui.label("time");
-            ui.label(format!("{:.1} s", s.elapsed.as_secs_f64()));
-            ui.end_row();
         });
+        ui.add_space(6.0);
+        let n = r.compiled.def.measurements.len() as f64;
+        let k = r.compiled.free.len() as f64;
+        let aic = 2.0 * k + 2.0 * s.nllh;
+        ui.weak(format!("-log L {}   AIC {}   BIC {}   {} measurements   {:.1} s", num(s.nllh), num(aic), num(k * n.ln() + 2.0 * s.nllh), n, s.elapsed.as_secs_f64()));
+        let share = project.enabled().count() > 1;
+        if share { ui.weak("Error share per data set comes with level 1 checks in M2."); }
         ui.add_space(8.0);
         ui.weak("Final objective of each start, best first");
-        plots::waterfall(ui, 140.0, &s.objectives);
+        let h = (ui.clip_rect().bottom() - ui.cursor().top() - 8.0).clamp(90.0, 160.0);
+        plots::waterfall(ui, h, &s.objectives);
     }
 
-    fn parameters(&mut self, ui: &mut egui::Ui) {
+    fn parameters(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, compiled: Option<Result<Arc<Compiled>, String>>,
+                  rev: u64, issues: &[Issue]) -> bool {
         let running = self.running();
+        let mut changed = false;
         ui.add_space(6.0);
         ui.heading("Parameters");
         ui.horizontal_wrapped(|ui| {
             let small = |t: &str| Button::new(t).size(ButtonSize::Small).outline();
-            ui.add(small("Suggest").enabled(false)).on_disabled_hover_text("Comes in M1");
+            if ui.add(small("Suggest").enabled(!running)).on_hover_text("Tick the parameters the data can inform").clicked() {
+                changed |= self.suggest(project, info);
+            }
+            if ui.add(small("Select all").enabled(!running)).clicked() {
+                for p in &mut project.params { if p.range_ok() { p.estimate = true; } }
+                changed = true;
+            }
+            if ui.add(small("Select none").enabled(!running)).clicked() { for p in &mut project.params { p.estimate = false; } changed = true; }
             if ui.add(small("Reset to model").enabled(!running)).clicked() {
-                if let Ok(d) = &self.demo { for (r, (_, _, _, v)) in self.rows.iter_mut().zip(d.params()) { r.start = v; } }
-                self.show_theta(&self.start_theta(), "start values");
+                for p in &mut project.params { if let Some(v) = info.param_value(&p.id) { p.start = v; } }
+                changed = true;
             }
-            let has_fit = self.rows.iter().any(|r| r.fitted.is_some());
-            if ui.add(small("Use fitted as new start").enabled(!running && has_fit)).clicked() {
-                for r in &mut self.rows { if let Some(f) = r.fitted { r.start = f; } }
+            let fitted = self.result.as_ref();
+            if ui.add(small("Use fitted as new start").enabled(!running && fitted.is_some())).clicked() {
+                if let Some(r) = fitted { for p in &mut project.params { if let Some(v) = r.value(&p.id) { p.start = v; } } }
+                changed = true;
             }
-            ui.add(small("Set ranges...").enabled(false)).on_disabled_hover_text("Comes in M1");
+            if ui.add(small("Set ranges...").enabled(!running)).clicked() { self.ranges_open = true; }
         });
+        if let Some(n) = &self.note { ui.weak(n); }
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter").desired_width(140.0));
             ui.add(Checkbox::new(&mut self.ticked_first, "Ticked first"));
         });
         ui.add_space(4.0);
-
-        // Effort, Run and progress pinned to the bottom of the panel; the grid takes the rest.
-        egui::Panel::bottom("calib_run_row").show(ui, |ui| self.run_row(ui, running));
-        egui::CentralPanel::default().show(ui, |ui| self.param_grid(ui, running));
+        egui::Panel::bottom("calib_run_row").show(ui, |ui| self.run_row(ui, project, compiled, rev, issues));
+        egui::CentralPanel::default().show(ui, |ui| { changed |= self.param_grid(ui, project, running); });
+        changed
     }
 
-    fn param_grid(&mut self, ui: &mut egui::Ui, running: bool) {
-        let mut order: Vec<usize> = (0..self.rows.len()).filter(|&i| self.rows[i].id.contains(self.filter.trim())).collect();
-        if self.ticked_first { order.sort_by_key(|&i| !self.rows[i].estimate); }
-        let mut start_changed = false;
-        egui::ScrollArea::vertical().id_salt("calib_param_scroll").auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("calib_param_grid").striped(true).num_columns(6).spacing([14.0, 6.0]).show(ui, |ui| {
+    fn suggest(&mut self, project: &mut Project, info: &ModelInfo) -> bool {
+        match calib_core::suggest(project, info) {
+            Err(e) => { self.note = Some(format!("Suggest failed: {e}")); false }
+            Ok(s) => {
+                let max = s.first().map_or(0.0, |x| x.1);
+                let pick = |score: f64| score >= 1.0 && score >= 0.01 * max;
+                let mut yes = vec![];
+                let mut no = vec![];
+                for (id, score) in &s {
+                    let Some(p) = project.params.iter_mut().find(|p| &p.id == id) else { continue };
+                    if pick(*score) {
+                        p.estimate = true;
+                        if !p.range_ok() && p.start > 0.0 { (p.lower, p.upper, p.log) = (p.start / 100.0, p.start * 100.0, true); }
+                        yes.push(format!("{id} ({})", if *score > 10.0 { "strong effect" } else { "clear effect" }));
+                    } else {
+                        no.push(id.clone());
+                    }
+                }
+                self.note = Some(match (yes.is_empty(), no.is_empty()) {
+                    (true, _) => "No parameter has a clear effect on the data at the start values.".into(),
+                    (false, true) => format!("Ticked: {}.", yes.join(", ")),
+                    (false, false) => format!("Ticked: {}. Little effect on the data: {}.", yes.join(", "), no.join(", ")),
+                });
+                true
+            }
+        }
+    }
+
+    fn param_grid(&mut self, ui: &mut egui::Ui, project: &mut Project, running: bool) -> bool {
+        let mut changed = false;
+        let mut order: Vec<usize> = (0..project.params.len()).filter(|&i| project.params[i].id.contains(self.filter.trim())).collect();
+        if self.ticked_first { order.sort_by_key(|&i| !project.params[i].estimate); }
+        let result = self.result.as_ref();
+        egui::ScrollArea::both().id_salt("calib_param_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("calib_param_grid").striped(true).num_columns(6).spacing([10.0, 6.0]).show(ui, |ui| {
                 for h in ["Est", "Parameter", "Start", "Range", "Fitted", "Verdict"] { ui.strong(h); }
                 ui.end_row();
                 for &i in &order {
-                    let r = &mut self.rows[i];
-                    // M0: the demo problem is compiled with both parameters estimated, so the tick is fixed.
-                    ui.add_enabled(false, Checkbox::new(&mut r.estimate, "").hide_label()).on_disabled_hover_text("Choosing parameters comes in M1");
-                    ui.label(&r.id);
-                    let speed = (r.start.abs() * 0.01).max(1e-6);
-                    let resp = ui.add_enabled(!running, egui::DragValue::new(&mut r.start).speed(speed).range(r.lower..=r.upper));
-                    start_changed |= resp.changed();
-                    ui.label(format!("{} - {}{}", num(r.lower), num(r.upper), if r.log { " (log)" } else { "" }));
-                    ui.label(r.fitted.map_or("-".into(), num));
-                    ui.weak("-").on_hover_text("Verdicts (well determined / one-sided / not determined) come in M1");
+                    let p = &mut project.params[i];
+                    changed |= ui.add_enabled(!running, Checkbox::new(&mut p.estimate, "").hide_label()).changed();
+                    ui.label(&p.id);
+                    let speed = (p.start.abs() * 0.01).max(1e-6);
+                    let range = p.range_ok().then(|| p.lower..=p.upper);
+                    let mut dv = egui::DragValue::new(&mut p.start).speed(speed);
+                    if let Some(r) = range { dv = dv.range(r); }
+                    changed |= ui.add_enabled(!running, dv).changed();
+                    let (text, bad) = if p.range_ok() { (format!("{} - {}{}", num(p.lower), num(p.upper), if p.log { " log" } else { "" }), false) }
+                        else { ("set a range".to_string(), p.estimate) };
+                    let rt = if bad { egui::RichText::new(text).color(ui.visuals().error_fg_color) } else { egui::RichText::new(text) };
+                    if ui.add_enabled(!running, egui::Button::new(rt).frame(false)).on_hover_text("Click to edit the range").clicked() {
+                        self.range_edit = Some(p.id.clone());
+                    }
+                    match result.and_then(|r| r.value(&p.id)) {
+                        Some(v) => { ui.label(num(v)); }
+                        None => { ui.weak("-"); }
+                    }
+                    match result.and_then(|r| r.verdict(&p.id)) { Some(v) => verdict_label(ui, v.kind), None => { ui.weak("-"); } }
                     ui.end_row();
+                }
+                // generated noise levels: estimated whenever errors are estimated
+                if let Some(r) = result {
+                    for f in r.compiled.free.iter().filter(|f| f.kind == ParamKind::Noise) {
+                        let mut on = true;
+                        ui.add_enabled(false, Checkbox::new(&mut on, "").hide_label()).on_disabled_hover_text("Estimated because the data have no error column");
+                        ui.label(&f.label);
+                        ui.weak("auto");
+                        ui.weak(format!("{} - {} log", num(f.lower), num(f.upper)));
+                        ui.label(r.value(&f.id).map_or("-".into(), num));
+                        ui.weak("noise");
+                        ui.end_row();
+                    }
                 }
             });
         });
-        if start_changed {
-            for r in &mut self.rows { r.fitted = None; }
-            self.summary = None;
-            self.show_theta(&self.start_theta(), "start values");
-        }
+        changed
     }
 
-    fn run_row(&mut self, ui: &mut egui::Ui, running: bool) {
-        ui.add_space(8.0);
+    fn run_row(&mut self, ui: &mut egui::Ui, project: &mut Project, compiled: Option<Result<Arc<Compiled>, String>>, rev: u64, issues: &[Issue]) {
+        let running = self.running();
+        let blocking: Vec<&Issue> = issues.iter().filter(|i| i.step == Step::Fit && i.level == Level::Error).collect();
+        for i in &blocking { ui.colored_label(ui.visuals().error_fg_color, &i.text); }
+        let ticked = project.params.iter().any(|p| p.estimate);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             let labels: Vec<&str> = Effort::ALL.iter().map(|e| e.label()).collect();
-            ui.add_enabled_ui(!running, |ui| ui.add(SegmentedControl::new(&mut self.effort, labels)));
+            ui.add_enabled_ui(!running, |ui| ui.add(SegmentedControl::new(&mut project.effort, labels)));
             ui.add_space(8.0);
             if running {
                 let stop = ui.add(Button::new("Stop").accent(Accent::Red).min_width(72.0));
-                if stop.clicked() && !stop.double_clicked() { if let Some(j) = &self.job { j.cancel(); } }
-            } else if ui.add(Button::new("Run").accent(Accent::Blue).min_width(72.0)).clicked() {
-                self.run(ui.ctx());
+                if stop.clicked() && !stop.double_clicked() { if let Some((j, _)) = &self.job { j.cancel(); } }
+            } else {
+                let ready = ticked && blocking.is_empty() && matches!(compiled, Some(Ok(_)));
+                let why = if !ticked { Some("Tick at least one parameter to estimate") } else if !blocking.is_empty() { Some("Fix the red items first") } else { None };
+                if ui.add(Button::new("Run").accent(Accent::Blue).min_width(72.0).enabled(ready).disabled_reason(why)).clicked() {
+                    if let Some(Ok(c)) = &compiled {
+                        self.seed += 1;
+                        self.message = None;
+                        let wake = ui.ctx().clone();
+                        let effort = Effort::ALL[project.effort.min(2)];
+                        self.job = Some((FitJob::spawn(c.problem.clone(), c.start_theta(), effort, self.seed, move || wake.request_repaint()), c.clone()));
+                        self.job_rev = rev;
+                    }
+                }
             }
         });
+        if let Some(Err(e)) = &compiled { ui.colored_label(ui.visuals().error_fg_color, e); }
         ui.add_space(4.0);
-        if let Some(j) = &self.job {
-            let p = &j.progress;
-            let (done, total) = (p.starts_done.load(std::sync::atomic::Ordering::Relaxed), p.starts_total.load(std::sync::atomic::Ordering::Relaxed));
-            let t = j.elapsed().as_secs();
-            let state = if j.is_running() { if j.is_cancelled() { "Stopping" } else { "Start" } } else { "Done:" };
-            ui.weak(format!("{state} {done} of {total} - best {} - {}:{:02} - {} evaluations",
-                            num(p.best()), t / 60, t % 60, p.evaluations.load(std::sync::atomic::Ordering::Relaxed)));
-        } else {
-            ui.weak(format!("Ready. {} starts.", Effort::ALL[self.effort].starts()));
+        match &self.job {
+            Some((j, _)) => {
+                let p = &j.progress;
+                let (done, total) = (p.starts_done.load(Ordering::Relaxed), p.starts_total.load(Ordering::Relaxed));
+                let t = j.elapsed().as_secs();
+                let state = if j.is_running() { if j.is_cancelled() { "Stopping" } else { "Start" } } else { "Done:" };
+                ui.weak(format!("{state} {done} of {total} - best {} - {}:{:02} - {} evaluations", num(p.best()), t / 60, t % 60, p.evaluations.load(Ordering::Relaxed)));
+            }
+            None => { ui.weak(format!("Ready. {} starts.", Effort::ALL[project.effort.min(2)].starts())); }
+        }
+        ui.add_space(4.0);
+    }
+
+    fn plots(&mut self, ui: &mut egui::Ui, project: &Project, compiled: Option<Result<Arc<Compiled>, String>>) {
+        // what to draw: the best so far while running, else the last fit, else the start values
+        let (c, theta, what) = if let Some((c, th)) = &self.live { (c.clone(), th.clone(), "best fit so far") }
+            else if let Some(r) = &self.result { (r.compiled.clone(), r.summary.theta.clone(), "best fit") }
+            else if let Some(Ok(c)) = &compiled { (c.clone(), c.start_theta(), "start values") }
+            else { ui.weak("Nothing to plot yet."); return; };
+        let sets: Vec<(usize, String)> = project.enabled().map(|(i, d)| (i, d.name.clone())).collect();
+        if !sets.iter().any(|s| s.0 == self.dataset) { self.dataset = sets.first().map_or(0, |s| s.0); }
+        ui.horizontal(|ui| {
+            ui.strong("Fit");
+            ui.weak(format!("showing {what}"));
+            if sets.len() > 1 {
+                ui.add_space(12.0);
+                let cur = sets.iter().find(|s| s.0 == self.dataset).map_or("", |s| s.1.as_str()).to_string();
+                egui::ComboBox::from_id_salt("calib_plot_set").selected_text(cur).show_ui(ui, |ui| {
+                    for (i, n) in &sets { ui.selectable_value(&mut self.dataset, *i, n); }
+                });
+            }
+        });
+        match plots::dataset_plots(&c, self.dataset, &theta) {
+            Ok((ps, rs)) => {
+                let h = ui.available_height();
+                plots::fit_plot(ui, "calib_fit_plot", (h * 0.64).max(160.0), &ps, "concentration");
+                ui.add_space(6.0);
+                ui.strong("Residuals");
+                let h = ui.available_height();
+                plots::residual_plot(ui, "calib_residual_plot", h.max(100.0), &rs);
+            }
+            Err(e) => { ui.colored_label(ui.visuals().error_fg_color, format!("Simulation failed: {e}")); }
         }
     }
 
-    fn plots(&mut self, ui: &mut egui::Ui) {
-        let Ok(d) = &self.demo else { return };
-        let names = d.outputs.clone();
-        let observed: Vec<Vec<[f64; 2]>> = d.observed.iter().map(|o| o.points.clone()).collect();
-        ui.horizontal(|ui| {
-            ui.strong("Fit");
-            ui.weak(format!("showing {}", self.showing));
-        });
-        let h = ui.available_height();
-        plots::fit_plot(ui, (h * 0.64).max(160.0), &names, &observed, &self.curves);
-        ui.add_space(6.0);
-        ui.strong("Residuals");
-        let h = ui.available_height();
-        plots::residual_plot(ui, h.max(100.0), &names, &self.residuals);
+    /// The range editor of one parameter and the Set ranges dialog.
+    fn windows(&mut self, ctx: &egui::Context, project: &mut Project) -> bool {
+        let mut changed = false;
+        if let Some(id) = self.range_edit.clone() {
+            let mut open = true;
+            egui::Window::new(format!("Range of {id}")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                if let Some(p) = project.params.iter_mut().find(|p| p.id == id) {
+                    egui::Grid::new("calib_range_edit").show(ui, |ui| {
+                        ui.label("Lower");
+                        let (sl, su) = ((p.lower.abs() * 0.01).max(1e-9), (p.upper.abs() * 0.01).max(1e-9));
+                        changed |= ui.add(egui::DragValue::new(&mut p.lower).speed(sl)).changed();
+                        ui.end_row();
+                        ui.label("Upper");
+                        changed |= ui.add(egui::DragValue::new(&mut p.upper).speed(su)).changed();
+                        ui.end_row();
+                    });
+                    changed |= ui.add(Checkbox::new(&mut p.log, "Search on a log scale (needs lower > 0)")).changed();
+                    if !p.range_ok() { ui.colored_label(ui.visuals().error_fg_color, "Lower must be below upper (and above 0 on a log scale)."); }
+                }
+            });
+            if !open { self.range_edit = None; }
+        }
+        if self.ranges_open {
+            let mut open = true;
+            egui::Window::new("Set ranges").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label("For every ticked parameter with a start value above 0:");
+                ui.horizontal(|ui| {
+                    ui.label("range = start /");
+                    ui.add(egui::DragValue::new(&mut self.ranges_factor).range(1.5..=1e6).speed(1.0));
+                    ui.label("to start x the same, on a log scale");
+                });
+                if ui.add(Button::new("Apply")).clicked() {
+                    let f = self.ranges_factor;
+                    for p in project.params.iter_mut().filter(|p| p.estimate && p.start > 0.0) { (p.lower, p.upper, p.log) = (p.start / f, p.start * f, true); }
+                    changed = true;
+                    self.ranges_open = false;
+                }
+            });
+            self.ranges_open &= open;
+        }
+        changed
     }
+}
+
+fn verdict_label(ui: &mut egui::Ui, k: VerdictKind) {
+    let c = match k {
+        VerdictKind::Well => egui::Color32::from_rgb(0x3f, 0xb9, 0x50),
+        VerdictKind::Poor | VerdictKind::LowerOnly | VerdictKind::UpperOnly => ui.visuals().warn_fg_color,
+        VerdictKind::NotDetermined => ui.visuals().error_fg_color,
+    };
+    ui.colored_label(c, k.label());
 }
