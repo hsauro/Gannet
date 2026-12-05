@@ -455,7 +455,9 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
     def.measurements = measurements;
     if def.measurements.is_empty() { return Err("No measurement to fit.".into()); }
 
-    let problem = Problem::new(def.clone())?;
+    let mut problem = Problem::new(def.clone())?;
+    let (rtol, atol) = (project.fit.rtol, project.fit.atol);
+    if rtol > 0.0 && atol > 0.0 { (problem.rtol, problem.atol) = (rtol, atol); }
     let free = problem.free_ids().into_iter().map(|id| {
         let p = def.params.iter().find(|p| p.id == id).unwrap();
         let (kind, label) = match noise_labels.get(&id) {

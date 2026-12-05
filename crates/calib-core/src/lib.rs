@@ -19,9 +19,9 @@ pub mod uncertainty;
 
 pub use compile::{Axis, Compiled, FreeParam, Issue, Level, ParamKind, Quick, RunInfo, Step, Verdict, VerdictKind, check, compile, condition_summaries, suggest};
 pub use data::{Column, CondSetting, Dataset, GroupSetting, Measure, NoiseChoice, ReadOut, Role, StartChoice};
-pub use job::{Effort, FitEvent, FitJob, FitSummary, Progress, Task};
+pub use job::{Effort, FitConfig, cores, default_threads, FitEvent, FitJob, FitSummary, Progress, Task};
 pub use model::ModelInfo;
-pub use project::{ParamSetting, Project, RunRecord};
+pub use project::{FitSettings, GlobalSearch, LocalMethod, ParamSetting, Project, RunRecord};
 pub use uncertainty::{Band, BootResult, PredCurve, ProfileResult};
 
 /// Antimony text to SBML, with the parser's messages as the error.

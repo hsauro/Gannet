@@ -46,7 +46,7 @@ fn dose_response_and_time_course_fit_together() {
     assert_eq!(c.axis(0).label, "L");
     assert!(c.axis(0).log);
 
-    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Quick, 3, || {});
+    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Quick.config(3), || {});
     let s = finish(&mut job);
     let val = |id: &str| { let k = c.free.iter().position(|f| f.id == id).unwrap(); c.free[k].unscale(s.theta[k]) };
     for (id, truth, tol) in [("kon", 2.0, 0.25), ("Km", 5.0, 0.4), ("koff", 0.5, 0.25)] {
@@ -76,7 +76,7 @@ fn unknown_condition_is_estimated() {
     for q in &mut p.params { if ["kon", "Km", "koff"].contains(&q.id.as_str()) { q.estimate = true; } }
     let c = compile(&p, &info).unwrap();
     assert!(c.free.iter().any(|f| f.id == uid));
-    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough, 5, || {});
+    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough.config(5), || {});
     let s = finish(&mut job);
     let k = c.free.iter().position(|f| f.id == uid).unwrap();
     let l = c.free[k].unscale(s.theta[k]);

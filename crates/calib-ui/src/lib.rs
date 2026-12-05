@@ -206,7 +206,7 @@ impl Calibration {
         if ok {
             v.extend([("calib:fit", "Fit workspace"), ("calib:run", "Fit: Run"), ("calib:stop", "Fit: Stop"), ("calib:suggest", "Fit: Suggest parameters to estimate"),
                       ("calib:profiles", "Uncertainty: Check with profiles"), ("calib:bootstrap", "Uncertainty: Run the bootstrap"),
-                      ("calib:report", "Results: Save report..."), ("calib:tab0", "Fit: Results tab"), ("calib:tab1", "Fit: Uncertainty tab"),
+                      ("calib:report", "Results: Save report..."), ("calib:settings", "Fit: Settings (method, global search, seed, threads, tolerances)..."), ("calib:tab0", "Fit: Results tab"), ("calib:tab1", "Fit: Uncertainty tab"),
                       ("calib:tab2", "Fit: Predict tab"), ("calib:tab3", "Fit: Runs tab")]);
         }
         v.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
@@ -228,6 +228,7 @@ impl Calibration {
             "calib:profiles" => fit(self, FitAction::Profiles),
             "calib:bootstrap" => fit(self, FitAction::Bootstrap),
             "calib:report" => fit(self, FitAction::Report),
+            "calib:settings" => fit(self, FitAction::Settings),
             t if t.starts_with("calib:tab") => fit(self, FitAction::Tab(t[9..].parse().unwrap_or(0))),
             _ => return false,
         }

@@ -30,9 +30,9 @@ pub struct ProfileResult {
 
 /// Profile likelihoods of the free parameters `which` (indices into `c.free`; empty: every non-noise one) from
 /// theta, a fit.
-pub fn profiles(c: &Compiled, theta: &[f64], which: &[usize], progress: Progress) -> Result<ProfileResult, String> {
+pub fn profiles(c: &Compiled, theta: &[f64], which: &[usize], threads: usize, progress: Progress) -> Result<ProfileResult, String> {
     let ks: Vec<usize> = if which.is_empty() { (0..c.free.len()).filter(|&k| c.free[k].kind == ParamKind::Model).collect() } else { which.to_vec() };
-    let o = ProfileOptions { params: ks, ..Default::default() };
+    let o = ProfileOptions { params: ks, threads, ..Default::default() };
     let pr = profile(&c.problem, theta, &o, Some(progress))?;
     let params = pr.params.iter().map(|pp| {
         let f = &c.free[pp.index];
@@ -80,8 +80,8 @@ pub struct BootResult {
 
 /// Bootstrap from theta: `n` replicates, parametric (data simulated from the fit) or nonparametric (data
 /// resampled).
-pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, parametric: bool, seed: u64, progress: Progress) -> Result<BootResult, String> {
-    let o = BootstrapOptions { kind: if parametric { Kind::Parametric } else { Kind::Nonparametric }, n, seed, ..Default::default() };
+pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, parametric: bool, seed: u64, threads: usize, progress: Progress) -> Result<BootResult, String> {
+    let o = BootstrapOptions { kind: if parametric { Kind::Parametric } else { Kind::Nonparametric }, n, seed, threads, ..Default::default() };
     let b = bootstrap(&c.problem, theta, &o, Some(progress))?;
     let used: Vec<&Vec<f64>> = b.replicates.iter().filter(|r| !matches!(r.status, Status::Failed | Status::MaxEval | Status::Cancelled) && r.nllh.is_finite())
         .map(|r| &r.x).collect();

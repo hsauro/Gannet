@@ -57,7 +57,7 @@ pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quic
         table{border-collapse:collapse}pre{background:#f6f6f6;padding:8px;overflow:auto}.w{color:#2e7d32}.a{color:#b26a00}.r{color:#c62828}</style></head><body>");
     o += &format!("<h1>Calibration report</h1><p>{}</p>", crate::project::now_utc());
     let n = c.def.measurements.len();
-    o += &format!("<h2>Fit</h2><p>{} data set(s), {n} measurements, {} estimated parameters. Effort: {effort}, {} starts, seed {}. \
+    o += &format!("<h2>Fit</h2><p>{} data set(s), {n} measurements, {} estimated parameters. Fit: {effort} ({} run), seed {}. \
                    The best fit was found by {} of {} starts{}.</p>",
                   project.enabled().count(), c.free.len(), s.n_starts, seed, s.n_at_best, s.objectives.len(), if s.stopped { " (stopped early)" } else { "" });
     let k = c.free.len() as f64;

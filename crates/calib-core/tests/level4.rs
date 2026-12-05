@@ -19,7 +19,7 @@ fn finish(job: &mut FitJob) -> calib_core::FitSummary {
 fn fitted(p: &Project) -> (calib_core::Compiled, calib_core::FitSummary) {
     let info = ModelInfo::from_antimony(&p.model).unwrap();
     let c = compile(p, &info).unwrap();
-    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough, 11, || {});
+    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough.config(11), || {});
     let s = finish(&mut job);
     (c, s)
 }
@@ -86,7 +86,7 @@ fn profiles_bootstrap_bands_and_report() {
     assert_eq!(q.keep.len(), 2);
     let _ = c.correlation_notes(&q);
 
-    let pr = profiles(&c, &s.theta, &[], &no_progress).unwrap();
+    let pr = profiles(&c, &s.theta, &[], 2, &no_progress).unwrap();
     assert_eq!(pr.params.len(), 2);
     for v in &pr.params {
         assert_eq!(v.verdict.kind, VerdictKind::Well, "{}: {:?} {:?}", v.label, v.verdict, v.note);
@@ -95,7 +95,7 @@ fn profiles_bootstrap_bands_and_report() {
     let k1 = pr.params.iter().find(|v| v.label == "k1").unwrap();
     assert!(k1.verdict.lower < 0.42 && k1.verdict.upper > 0.4);
 
-    let b = run_bootstrap(&c, &s.theta, 40, true, 1, &no_progress).unwrap();
+    let b = run_bootstrap(&c, &s.theta, 40, true, 1, 2, &no_progress).unwrap();
     assert!(b.n_used >= 30, "{} of 40 replicates used", b.n_used);
     assert!(b.params.iter().all(|x| x.lower < x.median && x.median < x.upper));
 

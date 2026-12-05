@@ -8,7 +8,8 @@
 
 use rayon::prelude::*;
 use roadrunner_nitro::fit::optimize::latin_hypercube;
-use roadrunner_nitro::fit::{FitOptions, Method, Problem, fit_observed};
+use crate::project::{FitSettings, GlobalSearch, LocalMethod};
+use roadrunner_nitro::fit::{FitOptions, Global, Method, Problem, fit_observed};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -25,6 +26,43 @@ impl Effort {
     }
     /// Number of local starts. (Very thorough will also seed them from a global search; not yet in M0.)
     pub fn starts(self) -> usize { match self { Effort::Quick => 10, Effort::Thorough => 50, Effort::VeryThorough => 100 } }
+}
+
+/// How one fit runs: what the engine needs from [`FitSettings`], with the seed of this run.
+#[derive(Clone, Copy, Debug)]
+pub struct FitConfig { pub starts: usize, pub method: Method, pub global: Option<Global>, pub seed: u64, pub threads: usize }
+
+impl Effort {
+    pub fn config(self, seed: u64) -> FitConfig { FitConfig { starts: self.starts(), method: Method::Auto, global: None, seed, threads: 0 } }
+}
+
+/// The cores of this computer.
+pub fn cores() -> usize { std::thread::available_parallelism().map_or(1, |n| n.get()) }
+
+/// The worker threads used when the settings leave it to the program: 75% of the cores (at least 1), so the
+/// computer stays usable while a fit runs.
+pub fn default_threads() -> usize { (cores() * 3 / 4).max(1) }
+
+impl FitSettings {
+    /// The worker threads a run uses: the setting, or 75% of the cores when it is 0 (automatic).
+    pub fn threads_used(&self) -> usize { if self.threads == 0 { default_threads() } else { self.threads } }
+
+    /// The run's configuration; `seed` is used unless the settings fix one.
+    pub fn config(&self, seed: u64) -> FitConfig {
+        FitConfig {
+            starts: self.starts.max(1),
+            method: match self.method {
+                LocalMethod::Auto => Method::Auto, LocalMethod::LeastSquares => Method::LeastSquares, LocalMethod::LevenbergMarquardt => Method::Lm,
+                LocalMethod::Lbfgsb => Method::Lbfgsb, LocalMethod::NelderMead => Method::NelderMead,
+            },
+            global: match self.global {
+                GlobalSearch::None => None, GlobalSearch::ParticleSwarm => Some(Global::Pso),
+                GlobalSearch::DifferentialEvolution => Some(Global::De), GlobalSearch::Shade => Some(Global::Shade),
+            },
+            seed: self.seed.unwrap_or(seed),
+            threads: self.threads_used(),
+        }
+    }
 }
 
 /// What the UI hears from a running fit, besides the counters in [`Progress`].
@@ -81,12 +119,12 @@ pub struct FitJob {
 impl FitJob {
     /// Start a fit of `problem` from `x0` (the first start, on the parameter scales; the others are a Latin
     /// hypercube over the bounds). `wake` is called when an event is sent, so the UI can repaint.
-    pub fn spawn(problem: Arc<Problem>, x0: Vec<f64>, effort: Effort, seed: u64, wake: impl Fn() + Send + Sync + 'static) -> FitJob {
+    pub fn spawn(problem: Arc<Problem>, x0: Vec<f64>, cfg: FitConfig, wake: impl Fn() + Send + Sync + 'static) -> FitJob {
         let progress = Arc::new(Progress { best_bits: AtomicU64::new(f64::INFINITY.to_bits()), ..Default::default() });
         let (tx, events) = channel();
         let p2 = progress.clone();
         std::thread::spawn(move || {
-            let msg = run(&problem, x0, effort, seed, &p2, &tx, &wake);
+            let msg = run(&problem, x0, cfg, &p2, &tx, &wake);
             let _ = tx.send(msg);
             wake();
         });
@@ -110,42 +148,80 @@ impl FitJob {
     pub fn elapsed(&self) -> Duration { self.finished.unwrap_or_else(|| self.started.elapsed()) }
 }
 
-fn run(p: &Problem, x0: Vec<f64>, effort: Effort, seed: u64, progress: &Progress, tx: &Sender<FitEvent>, wake: &(dyn Fn() + Sync)) -> FitEvent {
+fn run(p: &Problem, x0: Vec<f64>, cfg: FitConfig, progress: &Progress, tx: &Sender<FitEvent>, wake: &(dyn Fn() + Sync)) -> FitEvent {
     let t0 = Instant::now();
     let n = p.n_free();
     if n == 0 { return FitEvent::Failed("No parameter is ticked for estimation.".into()); }
     if x0.len() != n { return FitEvent::Failed(format!("{} start values for {n} parameters", x0.len())); }
     let (lb, ub) = p.bounds();
     if lb.iter().chain(&ub).any(|v| !v.is_finite()) { return FitEvent::Failed("Every estimated parameter needs a finite range.".into()); }
-
-    let n_starts = effort.starts();
-    let mut starts = latin_hypercube(n_starts, &lb, &ub, seed);
-    starts[0] = x0.iter().zip(lb.iter().zip(&ub)).map(|(&x, (&l, &u))| x.clamp(l, u)).collect();
+    let x0: Vec<f64> = x0.iter().zip(lb.iter().zip(&ub)).map(|(&x, (&l, &u))| x.clamp(l, u)).collect();
+    let n_starts = cfg.starts.max(1);
     progress.starts_total.store(n_starts, Ordering::Relaxed);
+    let on_eval = |_start: usize, _nfev: usize, v: f64| {
+        progress.evaluations.fetch_add(1, Ordering::Relaxed);
+        progress.offer(v);
+        progress.cancel.load(Ordering::Relaxed)
+    };
 
-    let best_start = Mutex::new(f64::INFINITY);
-    let results: Vec<Option<(f64, Vec<f64>)>> = starts.par_iter().enumerate().map(|(i, s)| {
-        if progress.cancel.load(Ordering::Relaxed) { return None; }
-        let o = FitOptions { n_starts: 1, x0: Some(s.clone()), seed, method: Method::Auto, threads: 0, ..Default::default() };
-        let on_eval = |_start: usize, _nfev: usize, v: f64| {
-            progress.evaluations.fetch_add(1, Ordering::Relaxed);
-            progress.offer(v);
+    let ok: Vec<(f64, Vec<f64>)> = if let Some(g) = cfg.global {
+        // a global search first; its best distinct members are polished by the local method (the engine does both)
+        let o = FitOptions { n_starts, x0: Some(x0), seed: cfg.seed, method: cfg.method, threads: cfg.threads, global: Some(g), polish: true, ..Default::default() };
+        let cb = |done: usize, total: usize, best: f64| {
+            progress.starts_done.store(done, Ordering::Relaxed);
+            progress.starts_total.store(total, Ordering::Relaxed);
+            progress.offer(best);
             progress.cancel.load(Ordering::Relaxed)
         };
-        let r = fit_observed(p, &o, None, Some(&on_eval));
-        progress.starts_done.fetch_add(1, Ordering::Relaxed);
-        let best = r.ok().map(|f| f.best().clone())?;
-        if !best.nllh.is_finite() { return None; }
-        let mut b = best_start.lock().unwrap();
-        if best.nllh < *b {
-            *b = best.nllh;
-            let _ = tx.send(FitEvent::Improved { start: i, theta: best.x.clone(), nllh: best.nllh });
-            wake();
+        match fit_observed(p, &o, Some(&cb), Some(&on_eval)) {
+            Ok(r) => {
+                let ok: Vec<(f64, Vec<f64>)> = r.starts.into_iter().filter(|s| s.nllh.is_finite()).map(|s| (s.nllh, s.x)).collect();
+                if let Some(b) = ok.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
+                    let _ = tx.send(FitEvent::Improved { start: 0, theta: b.1.clone(), nllh: b.0 });
+                    wake();
+                }
+                ok
+            }
+            Err(e) => return FitEvent::Failed(e),
         }
-        Some((best.nllh, best.x))
-    }).collect();
+    } else {
+        // the starts one by one (in parallel), so each improvement can be drawn as soon as it is found
+        let mut starts = latin_hypercube(n_starts, &lb, &ub, cfg.seed);
+        starts[0] = x0;
+        let best_start = Mutex::new(f64::INFINITY);
+        let first_error: Mutex<Option<String>> = Mutex::new(None);
+        let work = || -> Vec<Option<(f64, Vec<f64>)>> {
+            starts.par_iter().enumerate().map(|(i, s)| {
+                if progress.cancel.load(Ordering::Relaxed) { return None; }
+                let o = FitOptions { n_starts: 1, x0: Some(s.clone()), seed: cfg.seed, method: cfg.method, threads: 0, ..Default::default() };
+                let r = fit_observed(p, &o, None, Some(&on_eval));
+                progress.starts_done.fetch_add(1, Ordering::Relaxed);
+                let best = match r {
+                    Ok(f) => f.best().clone(),
+                    Err(e) => { first_error.lock().unwrap().get_or_insert(e); return None; }
+                };
+                if !best.nllh.is_finite() { return None; }
+                let mut b = best_start.lock().unwrap();
+                if best.nllh < *b {
+                    *b = best.nllh;
+                    let _ = tx.send(FitEvent::Improved { start: i, theta: best.x.clone(), nllh: best.nllh });
+                    wake();
+                }
+                Some((best.nllh, best.x))
+            }).collect()
+        };
+        let results = match cfg.threads {
+            0 => work(),
+            t => match rayon::ThreadPoolBuilder::new().num_threads(t).build() { Ok(pool) => pool.install(work), Err(_) => work() },
+        };
+        let ok: Vec<(f64, Vec<f64>)> = results.into_iter().flatten().collect();
+        if ok.is_empty() && !progress.cancel.load(Ordering::Relaxed) {
+            if let Some(e) = first_error.into_inner().unwrap() { return FitEvent::Failed(e); }
+        }
+        ok
+    };
 
-    let mut ok: Vec<(f64, Vec<f64>)> = results.into_iter().flatten().collect();
+    let mut ok = ok;
     if ok.is_empty() {
         return FitEvent::Failed(if progress.cancel.load(Ordering::Relaxed) { "Stopped before any start finished.".into() } else { "Every start failed.".into() });
     }

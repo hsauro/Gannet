@@ -14,18 +14,18 @@ impl FitWorkspace {
     pub(crate) fn start_profiles(&mut self, ctx: &egui::Context) {
         let Some(r) = &self.result else { self.message = Some("Run a fit first.".into()); return };
         if self.profile_task.as_ref().is_some_and(|t| t.is_running()) { return; }
-        let (c, theta, wake) = (r.compiled.clone(), r.summary.theta.clone(), ctx.clone());
+        let (c, theta, wake, threads) = (r.compiled.clone(), r.summary.theta.clone(), ctx.clone(), r.threads);
         let which: Vec<usize> = c.free.iter().enumerate().filter(|(_, f)| f.kind == ParamKind::Model).map(|(k, _)| k).collect();
-        self.profile_task = Some(Task::spawn(move |cb| profiles(&c, &theta, &which, cb), move || wake.request_repaint()));
+        self.profile_task = Some(Task::spawn(move |cb| profiles(&c, &theta, &which, threads, cb), move || wake.request_repaint()));
     }
 
     /// Bootstrap the last fit with the chosen number and kind of replicates.
     pub(crate) fn start_bootstrap(&mut self, ctx: &egui::Context) {
         let Some(r) = &self.result else { self.message = Some("Run a fit first.".into()); return };
         if self.boot_task.as_ref().is_some_and(|t| t.is_running()) { return; }
-        let (c, theta, wake) = (r.compiled.clone(), r.summary.theta.clone(), ctx.clone());
+        let (c, theta, wake, threads) = (r.compiled.clone(), r.summary.theta.clone(), ctx.clone(), r.threads);
         let (n, par, seed) = (self.boot_n.max(10), self.boot_parametric, r.seed);
-        self.boot_task = Some(Task::spawn(move |cb| run_bootstrap(&c, &theta, n, par, seed, cb), move || wake.request_repaint()));
+        self.boot_task = Some(Task::spawn(move |cb| run_bootstrap(&c, &theta, n, par, seed, threads, cb), move || wake.request_repaint()));
     }
 
     /// Notes on strongly correlated parameters, and the correlation matrix on request.
@@ -62,8 +62,7 @@ impl FitWorkspace {
     pub(crate) fn save_report(&mut self, project: &Project) {
         let Some(r) = &self.result else { return };
         let Some(path) = rfd::FileDialog::new().add_filter("HTML", &["html"]).set_file_name("calibration-report.html").save_file() else { return };
-        let effort = calib_core::Effort::ALL[r.effort.min(2)].label();
-        let html = calib_core::report::html(project, &r.compiled, &r.summary, r.quick.as_ref().ok(), r.profiles.as_ref(), effort, r.seed);
+        let html = calib_core::report::html(project, &r.compiled, &r.summary, r.quick.as_ref().ok(), r.profiles.as_ref(), &r.how, r.seed);
         self.message = match std::fs::write(&path, html) {
             Ok(()) => Some(format!("Report saved to {}", path.display())),
             Err(e) => Some(format!("Could not save the report: {e}")),
@@ -241,7 +240,7 @@ impl FitWorkspace {
         let mut use_run = None;
         let mut remove = None;
         egui::Grid::new("calib_runs").striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
-            for h in ["", "When", "Effort", "-log L", "Found by", ""] { ui.strong(h); }
+            for h in ["", "When", "How", "-log L", "Found by", ""] { ui.strong(h); }
             ui.end_row();
             for k in (0..project.runs.len()).rev() {
                 let run = &project.runs[k];
@@ -254,7 +253,7 @@ impl FitWorkspace {
                 ui.label(num(run.objective));
                 ui.label(&run.found_by);
                 ui.horizontal(|ui| {
-                    if ui.add(Button::new("Use as start").size(ButtonSize::Small).outline()).on_hover_text("Set the start values to this run's values").clicked() { use_run = Some(k); }
+                    if ui.add(Button::new("Use as initial guess").size(ButtonSize::Small).outline()).on_hover_text("Set the initial guesses to this run's values").clicked() { use_run = Some(k); }
                     if ui.add(Button::new("x").size(ButtonSize::Small).outline()).on_hover_text("Remove this run").clicked() { remove = Some(k); }
                 });
                 ui.end_row();
@@ -264,7 +263,7 @@ impl FitWorkspace {
             for (id, _, v) in &project.runs[k].values {
                 if let Some(p) = project.params.iter_mut().find(|p| &p.id == id) { p.start = *v; }
             }
-            self.message = Some(format!("Start values set from the run of {}.", project.runs[k].when));
+            self.message = Some(format!("Initial guesses set from the run of {}.", project.runs[k].when));
             changed = true;
         }
         if let Some(k) = remove { project.runs.remove(k); self.runs_sel.clear(); changed = true; }

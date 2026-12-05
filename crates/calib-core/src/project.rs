@@ -27,9 +27,12 @@ impl ParamSetting {
     pub fn default_for(id: &str, value: f64) -> ParamSetting {
         if value > 0.0 {
             ParamSetting { id: id.into(), estimate: false, start: value, lower: value / 100.0, upper: value * 100.0, log: true, label: None }
+        } else if value == 0.0 {
+            // 0: no scale to go by; a linear range from 0 to 1 that the user can see and change in the grid
+            ParamSetting { id: id.into(), estimate: false, start: 0.0, lower: 0.0, upper: 1.0, log: false, label: None }
         } else {
-            // 0 or negative: no usable default range; the grid flags it.
-            ParamSetting { id: id.into(), estimate: false, start: value, lower: value, upper: value, log: false, label: None }
+            // negative: symmetric about it, linear
+            ParamSetting { id: id.into(), estimate: false, start: value, lower: value * 100.0, upper: -value * 100.0, log: false, label: None }
         }
     }
     /// A range the optimizer can use.
@@ -38,6 +41,93 @@ impl ParamSetting {
     }
     pub fn shown(&self) -> &str { self.label.as_deref().unwrap_or(&self.id) }
     pub fn generated(&self) -> bool { self.label.is_some() }
+}
+
+/// The local optimizer each start runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LocalMethod {
+    /// Trust-region least squares when the problem is least squares, else L-BFGS-B.
+    #[default]
+    Auto,
+    LeastSquares,
+    LevenbergMarquardt,
+    Lbfgsb,
+    NelderMead,
+}
+
+impl LocalMethod {
+    pub const ALL: [LocalMethod; 5] = [LocalMethod::Auto, LocalMethod::LeastSquares, LocalMethod::LevenbergMarquardt, LocalMethod::Lbfgsb, LocalMethod::NelderMead];
+    pub fn label(self) -> &'static str {
+        match self {
+            LocalMethod::Auto => "Automatic",
+            LocalMethod::LeastSquares => "Trust-region least squares",
+            LocalMethod::LevenbergMarquardt => "Levenberg-Marquardt",
+            LocalMethod::Lbfgsb => "L-BFGS-B",
+            LocalMethod::NelderMead => "Nelder-Mead",
+        }
+    }
+    pub fn help(self) -> &'static str {
+        match self {
+            LocalMethod::Auto => "Trust-region least squares when the errors are known or fixed, L-BFGS-B when the program estimates them. The right choice almost always.",
+            LocalMethod::LeastSquares => "Fast and robust for least-squares problems, with exact derivatives. Not for estimated or robust errors.",
+            LocalMethod::LevenbergMarquardt => "The classic least-squares method. Not for estimated or robust errors.",
+            LocalMethod::Lbfgsb => "A quasi-Newton method on the likelihood, with exact gradients. Works for every problem.",
+            LocalMethod::NelderMead => "Uses no derivatives: slow, but useful when the model is not smooth.",
+        }
+    }
+}
+
+/// A global search run before the local starts: its best distinct members become the starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GlobalSearch {
+    #[default]
+    None,
+    ParticleSwarm,
+    DifferentialEvolution,
+    Shade,
+}
+
+impl GlobalSearch {
+    pub const ALL: [GlobalSearch; 4] = [GlobalSearch::None, GlobalSearch::ParticleSwarm, GlobalSearch::DifferentialEvolution, GlobalSearch::Shade];
+    pub fn label(self) -> &'static str {
+        match self {
+            GlobalSearch::None => "None",
+            GlobalSearch::ParticleSwarm => "Particle swarm",
+            GlobalSearch::DifferentialEvolution => "Differential evolution",
+            GlobalSearch::Shade => "SHADE",
+        }
+    }
+}
+
+/// How fits are run. Saved with the project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FitSettings {
+    /// How many times the fit is run, each from a different starting point (the first: the initial guesses).
+    pub starts: usize,
+    pub method: LocalMethod,
+    pub global: GlobalSearch,
+    /// None: a new seed for every run; Some: the same starting points every time (a fit can be repeated).
+    pub seed: Option<u64>,
+    /// Worker threads (0: automatic, 75% of the cores).
+    pub threads: usize,
+    /// Simulator tolerances (relative, absolute).
+    pub rtol: f64,
+    pub atol: f64,
+}
+
+impl Default for FitSettings {
+    fn default() -> Self { FitSettings { starts: 1, method: LocalMethod::Auto, global: GlobalSearch::None, seed: None, threads: 0, rtol: 1e-8, atol: 1e-12 } }
+}
+
+impl FitSettings {
+    /// "5 starts", "5 starts, Levenberg-Marquardt, after differential evolution"
+    pub fn summary(&self) -> String {
+        let mut s = format!("{} start{}", self.starts, if self.starts == 1 { "" } else { "s" });
+        if self.method != LocalMethod::Auto { s += &format!(", {}", self.method.label()); }
+        if self.global != GlobalSearch::None { s += &format!(", after {}", self.global.label().to_lowercase()); }
+        s
+    }
 }
 
 /// A fit as the Runs tab keeps it: when, how, how good, and the values found.
@@ -78,9 +168,12 @@ pub struct Project {
     pub model: String,
     pub datasets: Vec<Dataset>,
     pub params: Vec<ParamSetting>,
-    /// Fit effort: 0 quick, 1 thorough, 2 very thorough.
+    /// Fit effort of earlier versions (0 quick, 1 thorough, 2 very thorough); read, no longer used.
     #[serde(default)]
     pub effort: usize,
+    /// How fits are run.
+    #[serde(default)]
+    pub fit: FitSettings,
     /// Every fit run so far, oldest first.
     #[serde(default)]
     pub runs: Vec<RunRecord>,
@@ -126,6 +219,8 @@ impl Project {
     pub fn sync_params(&mut self, info: &ModelInfo) {
         let old = std::mem::take(&mut self.params);
         self.params = info.params.iter().map(|(id, v)| old.iter().find(|p| &p.id == id && !p.generated()).cloned()
+            // an untouched empty range from an earlier version (0 to 0) gets the current default
+            .filter(|p| !(p.lower == p.upper && p.lower == p.start && !p.estimate))
             .unwrap_or_else(|| ParamSetting::default_for(id, *v))).collect();
         for g in self.generated(info) {
             if self.params.iter().any(|p| p.id == g.id) { continue; }

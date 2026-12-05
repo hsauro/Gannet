@@ -292,7 +292,7 @@ impl Setup {
         let summary = calib_core::condition_summaries(project)[self.sel].clone();
         let sel = self.sel;
         egui::Panel::right("calib_connect_preview").resizable(true).default_size(ui.available_width() * 0.45).show(ui, |ui| {
-            ui.strong("The model at the start values, over the data");
+            ui.strong("The model at the initial guesses, over the data");
             match compiled {
                 None => { ui.weak("Fix the red items in Setup to see the model over the data."); }
                 Some(Err(e)) => { ui.colored_label(ui.visuals().error_fg_color, e); }

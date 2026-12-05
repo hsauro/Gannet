@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 fn fit(p: &Project) -> (calib_core::Compiled, calib_core::FitSummary) {
     let info = ModelInfo::from_antimony(&p.model).unwrap();
     let c = compile(p, &info).unwrap();
-    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough, 4, || {});
+    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough.config(4), || {});
     let t0 = Instant::now();
     loop {
         for e in job.poll() {
