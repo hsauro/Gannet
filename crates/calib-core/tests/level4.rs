@@ -110,3 +110,26 @@ fn profiles_bootstrap_bands_and_report() {
     let html = calib_core::report::html(&p, &c, &s, Some(&q), Some(&pr), "Thorough", 11);
     assert!(html.contains("<svg") && html.contains("k1") && html.contains("profile"));
 }
+
+#[test]
+fn fit_statistics_and_standard_errors() {
+    let p = example();
+    let (c, s) = fitted(&p);
+    assert!(s.converged, "status: {}", s.status);
+    assert!(!s.method.is_empty() && s.iterations > 0 && s.evaluations > 0 && s.total_evaluations >= s.evaluations);
+    let st = c.fit_stats(&s.theta).unwrap();
+    assert_eq!(st.n, c.def.measurements.len());
+    assert_eq!(st.k, c.free.len());
+    let t = st.total(None);
+    assert!(t.r2() > 0.98 && t.r2() <= 1.0, "R2 {}", t.r2());
+    assert!(t.ssr > 0.0 && t.rmse() > 0.0);
+    // noise levels estimated: the weighted misfit per degree of freedom is near 1
+    assert!(st.chi2() > 0.5 && st.chi2() < 1.5, "chi2 {}", st.chi2());
+    assert_eq!(st.series.len(), 2); // S1 and S2
+    let q = c.quick(&s.theta).unwrap();
+    let (se, cov) = c.std_errors(&s.theta, &q);
+    let k1 = c.free.iter().position(|f| f.id == "k1").unwrap();
+    let e = se[k1].expect("k1 has a standard error");
+    assert!(e > 0.0 && e < 0.1 * value(&c, &s, "k1"), "se {e}");
+    assert_eq!(cov.len(), q.keep.len() * q.keep.len());
+}

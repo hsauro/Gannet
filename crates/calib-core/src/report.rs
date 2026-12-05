@@ -43,7 +43,7 @@ fn svg_plot(x_label: &str, log_x: bool, series: &[(String, Vec<[f64; 2]>, Vec<[f
         let c = COLORS[i % COLORS.len()];
         let pts: Vec<String> = curve.iter().map(|p| [tx(p[0]), p[1]]).filter(|p| p[0].is_finite() && p[1].is_finite()).map(|p| format!("{:.1},{:.1}", px(p[0]), py(p[1]))).collect();
         if !pts.is_empty() { o += &format!("<polyline fill='none' stroke='{c}' stroke-width='2' points='{}'/>", pts.join(" ")); }
-        for p in data { let x = tx(p[0]); if x.is_finite() { o += &format!("<circle cx='{:.1}' cy='{:.1}' r='3' fill='none' stroke='{c}'/>", px(x), py(p[1])); } }
+        for p in data { let x = tx(p[0]); if x.is_finite() { o += &format!("<circle cx='{:.1}' cy='{:.1}' r='3.5' fill='{c}'/>", px(x), py(p[1])); } }
         let ly = t + 14.0 + 16.0 * i as f64;
         o += &format!("<line x1='{}' y1='{ly}' x2='{}' y2='{ly}' stroke='{c}' stroke-width='2'/><text x='{}' y='{}'>{}</text>", w - r + 10.0, w - r + 28.0, w - r + 32.0, ly + 4.0, esc(name));
     }

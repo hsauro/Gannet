@@ -4,6 +4,7 @@
 //! workspace. The host supplies the model editor, so Hwacha can use its own.
 
 mod fit;
+mod fit_detail;
 mod fit_tabs;
 mod palette;
 mod petab_view;
@@ -206,8 +207,8 @@ impl Calibration {
         if ok {
             v.extend([("calib:fit", "Fit workspace"), ("calib:run", "Fit: Run"), ("calib:stop", "Fit: Stop"), ("calib:suggest", "Fit: Suggest parameters to estimate"),
                       ("calib:profiles", "Uncertainty: Check with profiles"), ("calib:bootstrap", "Uncertainty: Run the bootstrap"),
-                      ("calib:report", "Results: Save report..."), ("calib:settings", "Fit: Settings (method, global search, seed, threads, tolerances)..."), ("calib:tab0", "Fit: Results tab"), ("calib:tab1", "Fit: Uncertainty tab"),
-                      ("calib:tab2", "Fit: Predict tab"), ("calib:tab3", "Fit: Runs tab")]);
+                      ("calib:report", "Results: Save report..."), ("calib:settings", "Fit: Settings (method, global search, seed, threads, tolerances)..."), ("calib:tab0", "Fit: Results tab"), ("calib:tab1", "Fit: Statistics tab"),
+                      ("calib:tab2", "Fit: Estimates tab"), ("calib:tab3", "Fit: Uncertainty tab"), ("calib:tab4", "Fit: Predict tab"), ("calib:tab5", "Fit: Runs tab")]);
         }
         v.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
     }

@@ -60,7 +60,7 @@ pub fn fit_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[PlotSeries],
                     if xv.is_finite() { p.line(Line::new(name.clone(), vec![[xv, q[1] - sd], [xv, q[1] + sd]]).color(c).width(1.0)); }
                 }
             }
-            if !s.data.is_empty() { p.points(Points::new(name, x.map(&s.data)).color(c).radius(3.5).filled(false)); }
+            if !s.data.is_empty() { p.points(Points::new(name, x.map(&s.data)).color(c).radius(4.0).filled(true)); }
         }
     });
 }

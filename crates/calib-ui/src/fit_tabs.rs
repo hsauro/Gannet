@@ -35,28 +35,6 @@ impl FitWorkspace {
         let notes = r.compiled.correlation_notes(q);
         ui.add_space(4.0);
         for n in &notes { ui.colored_label(ui.visuals().warn_fg_color, n); }
-        let m = q.keep.len();
-        if m < 2 { return; }
-        ui.add(Checkbox::new(&mut self.show_corr, "Show the correlation matrix"));
-        if !self.show_corr { return; }
-        egui::Grid::new("calib_corr").spacing([6.0, 2.0]).show(ui, |ui| {
-            ui.label("");
-            for &k in &q.keep { ui.weak(short(&r.compiled.free[k].label)); }
-            ui.end_row();
-            for a in 0..m {
-                ui.weak(short(&r.compiled.free[q.keep[a]].label));
-                for b in 0..m {
-                    let v = q.corr[a * m + b];
-                    let strength = if v.is_finite() { v.abs() as f32 } else { 0.0 };
-                    let base = if v >= 0.0 { egui::Color32::from_rgb(0x2e, 0x7d, 0xd2) } else { egui::Color32::from_rgb(0xd5, 0x5e, 0x00) };
-                    let fill = base.gamma_multiply(0.15 + 0.75 * strength);
-                    egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
-                        ui.label(if v.is_finite() { format!("{v:.2}") } else { "-".into() });
-                    });
-                }
-                ui.end_row();
-            }
-        });
     }
 
     pub(crate) fn save_report(&mut self, project: &Project) {
@@ -224,7 +202,7 @@ impl FitWorkspace {
                 if show_data {
                     let pts: Vec<[f64; 2]> = c.series.iter().filter(|s| s.dataset == run.dataset && s.run == run.label && s.column == pc.column)
                         .flat_map(|s| s.points.iter().copied()).collect();
-                    if !pts.is_empty() { pl.points(Points::new(pc.column.clone(), pts).color(col).radius(3.5).filled(false)); }
+                    if !pts.is_empty() { pl.points(Points::new(pc.column.clone(), pts).color(col).radius(4.0).filled(true)); }
                 }
             }
         });
@@ -286,7 +264,6 @@ impl FitWorkspace {
     }
 }
 
-fn short(s: &str) -> String { if s.chars().count() > 14 { format!("{}...", s.chars().take(12).collect::<String>()) } else { s.to_string() } }
 
 /// "Start" button (returns true when clicked), or progress and Stop while the task runs.
 fn task_row<T: Send + 'static>(ui: &mut egui::Ui, task: &Option<Task<T>>, label: &str, unit: &str) -> bool {

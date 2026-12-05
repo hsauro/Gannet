@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-const TABS: [&str; 4] = ["Results", "Uncertainty", "Predict", "Runs"];
+const TABS: [&str; 6] = ["Results", "Statistics", "Estimates", "Uncertainty", "Predict", "Runs"];
+/// Tab indices the code jumps to.
+pub(crate) const TAB_UNCERTAINTY: usize = 3;
+pub(crate) const TAB_PREDICT: usize = 4;
 
 pub(crate) struct FitResult {
     pub(crate) compiled: Arc<Compiled>,
@@ -20,6 +23,8 @@ pub(crate) struct FitResult {
     pub(crate) quick: Result<Quick, String>,
     /// Each data set's share of the total error, in percent.
     pub(crate) shares: Vec<(usize, f64)>,
+    /// Goodness of fit (sums of squares, RMSE, R-squared) overall and per measured quantity.
+    pub(crate) stats: Result<calib_core::FitStats, String>,
     pub(crate) profiles: Option<ProfileResult>,
     pub(crate) boot: Option<BootResult>,
     pub(crate) seed: u64,
@@ -79,7 +84,6 @@ pub struct FitWorkspace {
     pub(crate) boot_n: usize,
     pub(crate) boot_parametric: bool,
     pub(crate) predict: PredictState,
-    pub(crate) show_corr: bool,
     /// Runs ticked for comparison (indices into project.runs).
     pub(crate) runs_sel: Vec<usize>,
     /// An action the command palette asked for, done on the next frame.
@@ -132,8 +136,8 @@ impl FitWorkspace {
             FitAction::Run => self.start_run(ctx, project, compiled, rev),
             FitAction::Stop => { if let Some((j, _)) = &self.job { j.cancel(); } }
             FitAction::Suggest => return self.suggest(project, info),
-            FitAction::Profiles => { self.tab = 1; self.start_profiles(ctx); }
-            FitAction::Bootstrap => { self.tab = 1; self.start_bootstrap(ctx); }
+            FitAction::Profiles => { self.tab = TAB_UNCERTAINTY; self.start_profiles(ctx); }
+            FitAction::Bootstrap => { self.tab = TAB_UNCERTAINTY; self.start_bootstrap(ctx); }
             FitAction::Report => self.save_report(project),
             FitAction::Settings => { self.settings_open = true; self.settings_pos = None; }
             FitAction::Tab(t) => self.tab = t,
@@ -155,6 +159,7 @@ impl FitWorkspace {
                     FitEvent::Finished(s) => {
                         let quick = c.quick(&s.theta);
                         let shares = c.error_share(&s.theta).unwrap_or_default();
+                        let stats = c.fit_stats(&s.theta);
                         project.runs.push(RunRecord {
                             when: calib_core::project::now_utc(), effort: self.job_how.clone(), seed: self.seed,
                             objective: s.nllh, found_by: format!("{} of {} starts", s.n_at_best, s.objectives.len()),
@@ -163,7 +168,7 @@ impl FitWorkspace {
                         changed = true;
                         // recording the run is a project change (one revision up), but not a change to the problem: the
                         // result belongs to the revision after it, so it does not show as out of date
-                        self.result = Some(FitResult { compiled: c.clone(), rev: self.job_rev + 1, summary: s, quick, shares, profiles: None, boot: None,
+                        self.result = Some(FitResult { compiled: c.clone(), rev: self.job_rev + 1, summary: s, quick, shares, stats, profiles: None, boot: None,
                                                        seed: self.seed, how: self.job_how.clone(), threads: self.job_threads });
                         self.predict.result = None;
                         self.live = None;
@@ -199,7 +204,7 @@ impl FitWorkspace {
         if self.ranges_factor == 0.0 { self.ranges_factor = 100.0; }
         if self.boot_n == 0 { (self.boot_n, self.boot_parametric) = (200, true); }
         egui::Panel::left("calib_left").resizable(true).default_size(780.0).min_size(460.0).show(ui, |ui| {
-            egui::Panel::bottom("calib_params").resizable(true).default_size(460.0).min_size(430.0).show(ui, |ui| {
+            egui::Panel::bottom("calib_params").resizable(true).default_size(460.0).min_size(220.0).show(ui, |ui| {
                 changed |= self.parameters(ui, project, info, compiled.clone(), rev, issues);
             });
             egui::CentralPanel::default().show(ui, |ui| { changed |= self.tabs(ui, project, rev); });
@@ -215,8 +220,10 @@ impl FitWorkspace {
         let mut changed = false;
         egui::ScrollArea::vertical().id_salt("calib_tab_scroll").show(ui, |ui| match self.tab {
             0 => self.results(ui, project, rev),
-            1 => self.uncertainty(ui, project),
-            2 => self.predict_tab(ui, project),
+            1 => self.statistics_tab(ui, project),
+            2 => self.estimates_tab(ui),
+            TAB_UNCERTAINTY => self.uncertainty(ui, project),
+            TAB_PREDICT => self.predict_tab(ui, project),
             _ => { changed = self.runs_tab(ui, project); }
         });
         changed
@@ -262,36 +269,24 @@ impl FitWorkspace {
         }
 
         ui.add_space(6.0);
-        let n = r.compiled.def.measurements.len() as f64;
-        let k = r.compiled.free.len() as f64;
-        let aic = 2.0 * k + 2.0 * s.nllh;
-        // the fit statistics, prominent: lower is better for each
-        let bic = k * n.ln() + 2.0 * s.nllh;
-        let aicc = if n - k - 1.0 > 0.0 { aic + 2.0 * k * (k + 1.0) / (n - k - 1.0) } else { f64::NAN };
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let card = |ui: &mut egui::Ui, label: &str, v: f64, tip: &str| {
-                ui.add(elegance::StatCard::new(label).value(num(v)).width(150.0).info_tooltip(tip));
-            };
-            card(ui, "-log L", s.nllh, "Negative log-likelihood at the best fit: how unlikely the data are under the fitted model. Lower is better.");
-            card(ui, "AIC", aic, "Akaike information criterion: -2 log L plus 2 per estimated parameter. For comparing models fitted to the same data; lower is better.");
-            card(ui, "AICc", aicc, "AIC corrected for small data sets. Prefer it to AIC when there are fewer than about 40 measurements per parameter.");
-            card(ui, "BIC", bic, "Bayesian information criterion: penalises parameters more than AIC as the data grow. Lower is better.");
-        });
-        ui.weak(format!("{} measurements, {} estimated parameters, {:.1} s", n, k, s.elapsed.as_secs_f64()));
-        ui.add_space(8.0);
         if let Err(e) = &r.quick { ui.colored_label(ui.visuals().warn_fg_color, format!("No quick verdicts: {e}")); }
-        egui::Grid::new("calib_result_grid").striped(true).num_columns(3).spacing([28.0, 8.0]).show(ui, |ui| {
-            ui.strong("Parameter"); ui.strong("Estimate (95% interval)"); ui.strong("Verdict"); ui.end_row();
-            for f in &r.compiled.free {
+        // +/- is 1.96 standard errors: the interval itself can be uneven (log-scale parameters, range limits, profiles)
+        let se = r.quick.as_ref().map_or(vec![None; r.compiled.free.len()], |q| r.compiled.std_errors(&r.summary.theta, q).0);
+        egui::Grid::new("calib_result_grid").striped(true).num_columns(4).spacing([28.0, 8.0]).show(ui, |ui| {
+            ui.strong("Parameter"); ui.strong("Estimate (95% interval)");
+            ui.strong("+/-").on_hover_text("Half-width of a symmetric 95% interval: 1.96 x the standard error.                 The interval in brackets can be uneven: for log-scale parameters it is symmetric on the log scale, it is cut at                 the range limits, and profiles (Uncertainty tab) follow the data.");
+            ui.strong("Verdict"); ui.end_row();
+            for (k, f) in r.compiled.free.iter().enumerate() {
                 ui.label(&f.label);
                 let v = r.value(&f.id).unwrap_or(f64::NAN);
+                let pm = |ui: &mut egui::Ui| match se[k] { Some(e) => { ui.label(num(1.96 * e)); } None => { ui.weak("-"); } };
                 match r.verdict_from(&f.id) {
                     Some((vd, from)) => {
                         ui.label(format!("{} ({} to {})", num(v), num(vd.lower), num(vd.upper)));
+                        pm(ui);
                         verdict_label(ui, vd.kind).on_hover_text(format!("From the {from}"));
                     }
-                    None => { ui.label(num(v)); ui.weak(if f.kind == ParamKind::Noise { "noise level" } else { "-" }); }
+                    None => { ui.label(num(v)); pm(ui); ui.weak(if f.kind == ParamKind::Noise { "noise level" } else { "-" }); }
                 }
                 ui.end_row();
             }
@@ -306,6 +301,21 @@ impl FitWorkspace {
                 if *pct > 80.0 { ui.colored_label(ui.visuals().warn_fg_color, format!("{t} (dominates the fit)")); } else { ui.weak(t); }
             }
         }
+        // the fit statistics: below the estimates, in compact cards (lower is better for each); the rest is on the
+        // Statistics and Estimates tabs
+        let n = r.compiled.def.measurements.len();
+        let k = r.compiled.free.len();
+        let (aic, aicc, bic) = crate::fit_detail::criteria(s.nllh, n, k);
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            stat_chip(ui, "-log L", s.nllh, "Negative log-likelihood at the best fit: how unlikely the data are under the fitted model. Lower is better.");
+            stat_chip(ui, "AIC", aic, "Akaike information criterion: -2 log L plus 2 per estimated parameter. For comparing models fitted to the same data; lower is better.");
+            stat_chip(ui, "AICc", aicc, "AIC corrected for small data sets. Prefer it to AIC when there are fewer than about 40 measurements per parameter.");
+            stat_chip(ui, "BIC", bic, "Bayesian information criterion: penalises parameters more than AIC as the data grow. Lower is better.");
+        });
+        ui.weak(format!("{} measurements, {} estimated parameters, {:.1} s. More on the Statistics and Estimates tabs.", n, k, s.elapsed.as_secs_f64()));
+        ui.add_space(6.0);
         self.correlation(ui);
         if ui.add(Button::new("Save report...").size(ButtonSize::Small).outline()).on_hover_text("A one-page HTML report of this fit").clicked() {
             self.save_report(project);
@@ -529,7 +539,7 @@ impl FitWorkspace {
     }
 
     fn plots(&mut self, ui: &mut egui::Ui, project: &Project, compiled: Option<Result<Arc<Compiled>, String>>) {
-        if self.tab == 2 && self.prediction_plot(ui) { return; }
+        if self.tab == TAB_PREDICT && self.prediction_plot(ui) { return; }
         // what to draw: the best so far while running, else the last fit, else the start values
         let (c, theta, what) = if let Some((c, th)) = &self.live { (c.clone(), th.clone(), "best fit so far") }
             else if let Some(r) = &self.result { (r.compiled.clone(), r.summary.theta.clone(), "best fit") }
@@ -668,4 +678,18 @@ fn settings_ui(ui: &mut egui::Ui, f: &mut calib_core::FitSettings) -> bool {
         changed = true;
     }
     changed
+}
+
+/// A compact statistic: small label and value side by side in a low framed box.
+fn stat_chip(ui: &mut egui::Ui, label: &str, v: f64, tip: &str) {
+    let fill = ui.visuals().faint_bg_color;
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    egui::Frame::new().fill(fill).stroke(stroke).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(120.0);
+            ui.horizontal(|ui| {
+                ui.weak(label);
+                ui.label(egui::RichText::new(num(v)).strong().size(15.0));
+            });
+        }).response.on_hover_text(tip);
 }

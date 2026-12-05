@@ -686,6 +686,51 @@ impl Compiled {
         Ok(Quick { verdicts: out, corr: fi.corr, keep, cov })
     }
 
+    /// Goodness of fit at theta: sums of squares per measured quantity (one Measured column of one data set, over
+    /// all its runs), in the order the quantities first appear.
+    pub fn fit_stats(&self, theta: &[f64]) -> Result<FitStats, String> {
+        let (y, sigma) = self.problem.predict(theta)?;
+        let mut rows: Vec<SeriesStats> = vec![];
+        let mut sums: Vec<(f64, f64)> = vec![]; // per row: sum and sum of squares of the data
+        for ((m, (yi, si)), &s) in self.def.measurements.iter().zip(y.iter().zip(&sigma)).zip(&self.meas_series) {
+            let r = m.value - yi;
+            if !r.is_finite() { continue; }
+            let z = r / si;
+            let se = &self.series[s];
+            let k = match rows.iter().position(|q| q.dataset == se.dataset && q.column == se.column) {
+                Some(k) => k,
+                None => {
+                    rows.push(SeriesStats { dataset: se.dataset, column: se.column.clone(), target: se.target.clone(), n: 0, ssr: 0.0, wssr: 0.0, sstot: 0.0 });
+                    sums.push((0.0, 0.0));
+                    rows.len() - 1
+                }
+            };
+            let q = &mut rows[k];
+            q.n += 1; q.ssr += r * r; q.wssr += if z.is_finite() { z * z } else { 0.0 };
+            sums[k].0 += m.value; sums[k].1 += m.value * m.value;
+        }
+        for (q, (sum, sq)) in rows.iter_mut().zip(sums) { let mean = sum / q.n as f64; q.sstot = (sq - q.n as f64 * mean * mean).max(0.0); }
+        let n_noise = self.free.iter().filter(|f| f.kind == ParamKind::Noise).count();
+        Ok(FitStats { n: rows.iter().map(|s| s.n).sum(), k: self.free.len(), n_noise, series: rows })
+    }
+
+    /// Standard errors in model units at theta from the quick covariance (None for noise levels and parameters the
+    /// data do not fix), and the covariance over `q.keep` in model units (row-major).
+    pub fn std_errors(&self, theta: &[f64], q: &Quick) -> (Vec<Option<f64>>, Vec<f64>) {
+        let n = self.free.len();
+        // d(model value)/d(scaled value): 1 on a linear scale, value * ln 10 on a log10 scale
+        let d: Vec<f64> = self.free.iter().enumerate().map(|(k, f)| if f.log { f.unscale(theta[k]) * std::f64::consts::LN_10 } else { 1.0 }).collect();
+        let mut se = vec![None; n];
+        for &k in &q.keep {
+            let v = q.cov[k * n + k];
+            if v.is_finite() && v >= 0.0 && q.verdicts[k].is_some_and(|vd| vd.kind != VerdictKind::NotDetermined) { se[k] = Some(v.sqrt() * d[k].abs()); }
+        }
+        let m = q.keep.len();
+        let mut cov = vec![0.0; m * m];
+        for a in 0..m { for b in 0..m { let (i, j) = (q.keep[a], q.keep[b]); cov[a * m + b] = q.cov[i * n + j] * d[i] * d[j]; } }
+        (se, cov)
+    }
+
     /// Plain-language notes on strongly correlated pairs (|r| >= 0.95) among the parameters in `q`.
     pub fn correlation_notes(&self, q: &Quick) -> Vec<String> {
         let m = q.keep.len();
@@ -737,6 +782,32 @@ impl VerdictKind {
 /// their scales; 0 for noise levels).
 #[derive(Clone, Debug)]
 pub struct Quick { pub verdicts: Vec<Option<Verdict>>, pub corr: Vec<f64>, pub keep: Vec<usize>, pub cov: Vec<f64> }
+
+/// Goodness of fit: n measurements, k estimated parameters (n_noise of them noise levels), and per series sums.
+#[derive(Clone, Debug)]
+pub struct FitStats { pub n: usize, pub k: usize, pub n_noise: usize, pub series: Vec<SeriesStats> }
+
+/// One measured quantity: points, the sum of squared residuals in data units (ssr), weighted by the noise (wssr,
+/// what the fit minimises when the noise is normal), and the total sum of squares about its mean (sstot).
+#[derive(Clone, Debug)]
+pub struct SeriesStats { pub dataset: usize, pub column: String, pub target: String, pub n: usize, pub ssr: f64, pub wssr: f64, pub sstot: f64 }
+
+impl SeriesStats {
+    pub fn rmse(&self) -> f64 { (self.ssr / self.n as f64).sqrt() }
+    pub fn r2(&self) -> f64 { if self.sstot > 0.0 { 1.0 - self.ssr / self.sstot } else { f64::NAN } }
+}
+
+impl FitStats {
+    /// The series summed: over all, or over the series of one data set.
+    pub fn total(&self, dataset: Option<usize>) -> SeriesStats {
+        let mut t = SeriesStats { dataset: dataset.unwrap_or(0), column: String::new(), target: String::new(), n: 0, ssr: 0.0, wssr: 0.0, sstot: 0.0 };
+        for s in self.series.iter().filter(|s| dataset.is_none_or(|d| d == s.dataset)) { t.n += s.n; t.ssr += s.ssr; t.wssr += s.wssr; t.sstot += s.sstot; }
+        t
+    }
+    pub fn dof(&self) -> usize { self.n.saturating_sub(self.k) }
+    /// Weighted sum of squares per degree of freedom: near 1 when the misfit matches the noise.
+    pub fn chi2(&self) -> f64 { self.total(None).wssr / self.dof().max(1) as f64 }
+}
 
 /// A parameter's quick verdict and its 95% interval in model units (clipped to its range).
 #[derive(Clone, Copy, Debug)]

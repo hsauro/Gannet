@@ -9,7 +9,8 @@
 use rayon::prelude::*;
 use roadrunner_nitro::fit::optimize::latin_hypercube;
 use crate::project::{FitSettings, GlobalSearch, LocalMethod};
-use roadrunner_nitro::fit::{FitOptions, Global, Method, Problem, fit_observed};
+use roadrunner_nitro::fit::{FitOptions, Global, Method, Problem, StartResult, fit_observed};
+use roadrunner_nitro::fit::trf::Status;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -88,7 +89,47 @@ pub struct FitSummary {
     pub n_starts: usize,
     pub stopped: bool,
     pub elapsed: Duration,
+    /// The optimizer as it ran ("Trust-region least squares", "Differential evolution, then L-BFGS-B").
+    pub method: String,
+    /// How the best start ended, in plain words, and whether that counts as converged.
+    pub status: String,
+    pub converged: bool,
+    /// Iterations and objective evaluations of the best start; evaluations of all starts together.
+    pub iterations: usize,
+    pub evaluations: usize,
+    pub total_evaluations: usize,
 }
+
+/// The local method a fit of `p` uses (Auto resolved).
+pub fn method_label(p: &Problem, m: Method) -> &'static str {
+    match m {
+        Method::Auto => if p.least_squares { "Trust-region least squares" } else { "L-BFGS-B" },
+        Method::LeastSquares => "Trust-region least squares",
+        Method::Lm => "Levenberg-Marquardt",
+        Method::Lbfgsb => "L-BFGS-B",
+        Method::NelderMead => "Nelder-Mead simplex",
+    }
+}
+
+/// A start's ending, in plain words, and whether it counts as converged.
+pub fn status_text(s: Status) -> (&'static str, bool) {
+    match s {
+        Status::Gtol => ("Converged: the slope of the objective reached zero", true),
+        Status::Ftol => ("Converged: the objective stopped improving", true),
+        Status::Xtol => ("Converged: the parameters stopped changing", true),
+        Status::FtolXtol => ("Converged: the objective and the parameters stopped changing", true),
+        Status::LineSearch => ("Stopped: no step improves the objective any more (usually at the best fit)", true),
+        Status::MaxEval => ("Not converged: the evaluation limit was reached", false),
+        Status::Cancelled => ("Stopped by the user", false),
+        Status::Failed => ("Failed: the starting point could not be evaluated", false),
+    }
+}
+
+/// What a finished start reports beside its result.
+#[derive(Clone, Copy, Debug)]
+struct StartInfo { nit: usize, nfev: usize, status: Status }
+
+impl StartInfo { fn of(s: &StartResult) -> StartInfo { StartInfo { nit: s.nit, nfev: s.nfev, status: s.status } } }
 
 /// Counters shared with the worker threads, read by the UI each frame.
 #[derive(Debug, Default)]
@@ -164,7 +205,14 @@ fn run(p: &Problem, x0: Vec<f64>, cfg: FitConfig, progress: &Progress, tx: &Send
         progress.cancel.load(Ordering::Relaxed)
     };
 
-    let ok: Vec<(f64, Vec<f64>)> = if let Some(g) = cfg.global {
+    let local = method_label(p, cfg.method);
+    let method = match cfg.global {
+        Some(Global::Pso) => format!("Particle swarm, then {local}"),
+        Some(Global::De) => format!("Differential evolution, then {local}"),
+        Some(Global::Shade) => format!("SHADE, then {local}"),
+        None => local.to_string(),
+    };
+    let ok: Vec<(f64, Vec<f64>, StartInfo)> = if let Some(g) = cfg.global {
         // a global search first; its best distinct members are polished by the local method (the engine does both)
         let o = FitOptions { n_starts, x0: Some(x0), seed: cfg.seed, method: cfg.method, threads: cfg.threads, global: Some(g), polish: true, ..Default::default() };
         let cb = |done: usize, total: usize, best: f64| {
@@ -175,7 +223,7 @@ fn run(p: &Problem, x0: Vec<f64>, cfg: FitConfig, progress: &Progress, tx: &Send
         };
         match fit_observed(p, &o, Some(&cb), Some(&on_eval)) {
             Ok(r) => {
-                let ok: Vec<(f64, Vec<f64>)> = r.starts.into_iter().filter(|s| s.nllh.is_finite()).map(|s| (s.nllh, s.x)).collect();
+                let ok: Vec<(f64, Vec<f64>, StartInfo)> = r.starts.into_iter().filter(|s| s.nllh.is_finite()).map(|s| (s.nllh, StartInfo::of(&s), s.x)).map(|(v, i, x)| (v, x, i)).collect();
                 if let Some(b) = ok.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
                     let _ = tx.send(FitEvent::Improved { start: 0, theta: b.1.clone(), nllh: b.0 });
                     wake();
@@ -190,7 +238,7 @@ fn run(p: &Problem, x0: Vec<f64>, cfg: FitConfig, progress: &Progress, tx: &Send
         starts[0] = x0;
         let best_start = Mutex::new(f64::INFINITY);
         let first_error: Mutex<Option<String>> = Mutex::new(None);
-        let work = || -> Vec<Option<(f64, Vec<f64>)>> {
+        let work = || -> Vec<Option<(f64, Vec<f64>, StartInfo)>> {
             starts.par_iter().enumerate().map(|(i, s)| {
                 if progress.cancel.load(Ordering::Relaxed) { return None; }
                 let o = FitOptions { n_starts: 1, x0: Some(s.clone()), seed: cfg.seed, method: cfg.method, threads: 0, ..Default::default() };
@@ -207,14 +255,15 @@ fn run(p: &Problem, x0: Vec<f64>, cfg: FitConfig, progress: &Progress, tx: &Send
                     let _ = tx.send(FitEvent::Improved { start: i, theta: best.x.clone(), nllh: best.nllh });
                     wake();
                 }
-                Some((best.nllh, best.x))
+                let info = StartInfo::of(&best);
+                Some((best.nllh, best.x, info))
             }).collect()
         };
         let results = match cfg.threads {
             0 => work(),
             t => match rayon::ThreadPoolBuilder::new().num_threads(t).build() { Ok(pool) => pool.install(work), Err(_) => work() },
         };
-        let ok: Vec<(f64, Vec<f64>)> = results.into_iter().flatten().collect();
+        let ok: Vec<(f64, Vec<f64>, StartInfo)> = results.into_iter().flatten().collect();
         if ok.is_empty() && !progress.cancel.load(Ordering::Relaxed) {
             if let Some(e) = first_error.into_inner().unwrap() { return FitEvent::Failed(e); }
         }
@@ -227,7 +276,15 @@ fn run(p: &Problem, x0: Vec<f64>, cfg: FitConfig, progress: &Progress, tx: &Send
     }
     ok.sort_by(|a, b| a.0.total_cmp(&b.0));
     let nllh = ok[0].0;
+    let info = ok[0].2;
+    let (status, converged) = status_text(info.status);
     FitEvent::Finished(FitSummary {
+        method,
+        status: status.to_string(),
+        converged,
+        iterations: info.nit,
+        evaluations: info.nfev,
+        total_evaluations: progress.evaluations.load(Ordering::Relaxed),
         n_at_best: ok.iter().filter(|s| s.0 - nllh < 0.1).count(),
         objectives: ok.iter().map(|s| s.0).collect(),
         theta: ok[0].1.clone(),
