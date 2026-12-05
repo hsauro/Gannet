@@ -8,7 +8,7 @@
 use crate::compile::Compiled;
 use crate::data::{Column, CondSetting, Dataset, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 use crate::model::ModelInfo;
-use crate::project::{ParamSetting, Project, scale_ids, unknown_id};
+use crate::project::{ParamSetting, PriorSetting, Project, scale_ids, unknown_id};
 use roadrunner_nitro::fit::{Measurement, ParamDef, ProblemDef, Scale, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -27,9 +27,19 @@ fn scale_name(s: Scale) -> &'static str { match s { Scale::Lin => "lin", Scale::
 pub fn tables(def: &ProblemDef) -> Vec<(String, String)> {
     let mut out = vec![("model.xml".to_string(), def.sbml.clone())];
 
-    let mut t = String::from("parameterId\tparameterScale\tlowerBound\tupperBound\tnominalValue\testimate\n");
+    // priors: PEtab v1's objectivePriorType and objectivePriorParameters, only when some parameter has one
+    let priors = def.params.iter().any(|p| p.prior.is_some());
+    let mut t = String::from("parameterId\tparameterScale\tlowerBound\tupperBound\tnominalValue\testimate");
+    t += if priors { "\tobjectivePriorType\tobjectivePriorParameters\n" } else { "\n" };
     for p in &def.params {
-        t += &format!("{}\t{}\t{}\t{}\t{}\t{}\n", p.id, scale_name(p.scale), fmt(p.lb), fmt(p.ub), fmt(p.nominal), p.estimate as u8);
+        t += &format!("{}\t{}\t{}\t{}\t{}\t{}", p.id, scale_name(p.scale), fmt(p.lb), fmt(p.ub), fmt(p.nominal), p.estimate as u8);
+        if priors {
+            match p.prior.as_ref().and_then(PriorSetting::from_engine) {
+                Some(s) => t += &format!("\t{}\t{};{}", s.kind.petab(), s.a, s.b),
+                None => t += "\t\t",
+            }
+        }
+        t += "\n";
     }
     out.push(("parameters.tsv".into(), t));
 
@@ -232,7 +242,9 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         if let Some(p) = src {
             let (est, nom, lb, ub, log) = setting(p);
             *s = ParamSetting { estimate: est, start: if nom.is_finite() { nom } else { s.start }, lower: if lb.is_finite() { lb } else { s.lower },
-                                upper: if ub.is_finite() { ub } else { s.upper }, log: log && lb > 0.0, ..s.clone() };
+                                upper: if ub.is_finite() { ub } else { s.upper }, log: log && lb > 0.0,
+                                prior: p.prior.as_ref().and_then(PriorSetting::from_engine), ..s.clone() };
+            if let (Some(_), None) = (&p.prior, &s.prior) { notes.push(format!("The prior on {} is of a kind the screens do not offer; it was left out.", s.shown())); }
         }
     }
     let used: Vec<&String> = carry.iter().map(|c| &c.1).collect();

@@ -39,12 +39,14 @@ pub fn run_rows(s: &FitSummary, threads: Option<usize>) -> Vec<Row> {
     v
 }
 
-/// How well the model fits, overall.
-pub fn fit_rows(nllh: f64, st: &FitStats) -> Vec<Row> {
+/// How well the model fits, overall. With priors, -log L and the criteria leave the priors out, and the objective
+/// the optimizer minimised (-log posterior) is shown beside them.
+pub fn fit_rows(s: &FitSummary, st: &FitStats) -> Vec<Row> {
     let t = st.total(None);
+    let nllh = s.neg_log_lik();
     let (aic, aicc, bic) = criteria(nllh, st.n, st.k);
     let k = if st.n_noise > 0 { format!("{} ({} of them noise levels)", st.k, st.n_noise) } else { st.k.to_string() };
-    vec![
+    let mut v = vec![
         row("Observations", st.n.to_string(), "Measured values used by the fit."),
         row("Estimated parameters", k, "Ticked parameters, including the noise levels the fit estimates."),
         row("Degrees of freedom", st.dof().to_string(), "Observations minus estimated parameters."),
@@ -58,7 +60,12 @@ pub fn fit_rows(nllh: f64, st: &FitStats) -> Vec<Row> {
         row("AIC", num(aic), "Akaike information criterion: -2 log L plus 2 per estimated parameter. For comparing models fitted to the same data; lower is better."),
         row("AICc", num(aicc), "AIC corrected for small data sets. Prefer it to AIC when there are fewer than about 40 measurements per parameter."),
         row("BIC", num(bic), "Bayesian information criterion: penalises parameters more than AIC as the data grow. Lower is better."),
-    ]
+    ];
+    if s.prior != 0.0 {
+        v.push(row("Priors' part", num(s.prior), "The priors' negative log density at the best fit. -log L, AIC and BIC above leave it out."));
+        v.push(row("-log posterior", num(s.nllh), "What the optimizer minimised: -log L plus the priors' part."));
+    }
+    v
 }
 
 pub const SET_HEAD: [&str; 6] = ["Data set", "Points", "Sum of squares", "RMSE", "R-squared", "Share"];
@@ -166,4 +173,13 @@ pub fn text_table(head: &[&str], rows: &[Vec<String>]) -> String {
 pub fn text_rows(rows: &[Row]) -> String {
     let w = rows.iter().map(|r| r.0.len()).max().unwrap_or(0);
     rows.iter().map(|r| format!("{:<w$} : {}\n", r.0, r.1)).collect()
+}
+
+/// The priors of a compiled problem's estimated parameters: (label, plain description).
+pub fn priors(c: &Compiled) -> Vec<(String, String)> {
+    c.free.iter().filter_map(|f| {
+        let p = c.def.params.iter().find(|p| p.id == f.id)?.prior.as_ref()?;
+        let d = crate::project::PriorSetting::from_engine(p).map_or_else(|| "a prior".to_string(), |s| s.describe());
+        Some((f.label.clone(), d))
+    }).collect()
 }

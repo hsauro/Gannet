@@ -98,6 +98,13 @@ pub struct FitSummary {
     pub iterations: usize,
     pub evaluations: usize,
     pub total_evaluations: usize,
+    /// The priors' part of `nllh` at the best fit (their negative log densities; 0 without priors).
+    pub prior: f64,
+}
+
+impl FitSummary {
+    /// Negative log-likelihood of the data at the best fit: the objective without the priors. AIC and BIC use it.
+    pub fn neg_log_lik(&self) -> f64 { self.nllh - self.prior }
 }
 
 /// The local method a fit of `p` uses (Auto resolved).
@@ -277,6 +284,8 @@ fn run(p: &Problem, x0: Vec<f64>, cfg: FitConfig, progress: &Progress, tx: &Send
     ok.sort_by(|a, b| a.0.total_cmp(&b.0));
     let nllh = ok[0].0;
     let info = ok[0].2;
+    // the priors' share of the objective, so the likelihood (and AIC, BIC) can be reported without it
+    let prior = if p.has_priors() { p.evaluate(&ok[0].1, false, false).map_or(0.0, |e| e.prior) } else { 0.0 };
     let (status, converged) = status_text(info.status);
     FitEvent::Finished(FitSummary {
         method,
@@ -285,6 +294,7 @@ fn run(p: &Problem, x0: Vec<f64>, cfg: FitConfig, progress: &Progress, tx: &Send
         iterations: info.nit,
         evaluations: info.nfev,
         total_evaluations: progress.evaluations.load(Ordering::Relaxed),
+        prior,
         n_at_best: ok.iter().filter(|s| s.0 - nllh < 0.1).count(),
         objectives: ok.iter().map(|s| s.0).collect(),
         theta: ok[0].1.clone(),

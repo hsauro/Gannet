@@ -79,6 +79,8 @@ pub struct FitWorkspace {
     /// Where the Set ranges dialog opens (below its button).
     ranges_pos: Option<egui::Pos2>,
     ranges_open: bool,
+    /// The prior window: which parameter (its id) and where it opens (beside the row).
+    prior_edit: Option<(String, egui::Pos2)>,
     ranges_factor: f64,
     pub(crate) profile_task: Option<Task<ProfileResult>>,
     pub(crate) boot_task: Option<Task<BootResult>>,
@@ -273,7 +275,7 @@ impl FitWorkspace {
         }
 
         ui.add_space(6.0);
-        if let Err(e) = &r.quick { ui.colored_label(ui.visuals().warn_fg_color, format!("No quick verdicts: {e}")); }
+        if let Err(e) = &r.quick { ui.colored_label(ui.visuals().warn_fg_color, quick_unavailable(&r.compiled, e)); }
         // +/- is 1.96 standard errors: the interval itself can be uneven (log-scale parameters, range limits, profiles)
         let se = r.quick.as_ref().map_or(vec![None; r.compiled.free.len()], |q| r.compiled.std_errors(&r.summary.theta, q).0);
         egui::Grid::new("calib_result_grid").striped(true).num_columns(4).spacing([28.0, 8.0]).show(ui, |ui| {
@@ -309,11 +311,11 @@ impl FitWorkspace {
         // Statistics and Estimates tabs
         let n = r.compiled.def.measurements.len();
         let k = r.compiled.free.len();
-        let (aic, aicc, bic) = calib_core::tables::criteria(s.nllh, n, k);
+        let (aic, aicc, bic) = calib_core::tables::criteria(s.neg_log_lik(), n, k);
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            stat_chip(ui, "-log L", s.nllh, "Negative log-likelihood at the best fit: how unlikely the data are under the fitted model. Lower is better.");
+            stat_chip(ui, "-log L", s.neg_log_lik(), "Negative log-likelihood at the best fit: how unlikely the data are under the fitted model. Lower is better.");
             stat_chip(ui, "AIC", aic, "Akaike information criterion: -2 log L plus 2 per estimated parameter. For comparing models fitted to the same data; lower is better.");
             stat_chip(ui, "AICc", aicc, "AIC corrected for small data sets. Prefer it to AIC when there are fewer than about 40 measurements per parameter.");
             stat_chip(ui, "BIC", bic, "Bayesian information criterion: penalises parameters more than AIC as the data grow. Lower is better.");
@@ -412,7 +414,28 @@ impl FitWorkspace {
                     let p = &mut project.params[i];
                     changed |= ui.add_enabled(!running, Checkbox::new(&mut p.estimate, "").hide_label()).changed();
                     let full = p.shown().to_string();
-                    ui.allocate_ui(egui::vec2(name_w, 18.0), |ui| { ui.set_min_width(name_w); ui.add(egui::Label::new(&full).truncate()).on_hover_text(&full); });
+                    // the name; right-click for the prior, and a marker (which opens the same window) when there is one
+                    let mut open_prior = None;
+                    ui.allocate_ui(egui::vec2(name_w, 18.0), |ui| {
+                        ui.set_min_width(name_w);
+                        ui.horizontal(|ui| {
+                            let label_w = if p.prior.is_some() { (name_w - 56.0).max(40.0) } else { name_w };
+                            let r = ui.scope(|ui| { ui.set_max_width(label_w); ui.add(egui::Label::new(&full).truncate().sense(egui::Sense::click())) }).inner
+                                .on_hover_text(format!("{full}\nRight-click to add a prior: what is known about the value before the fit"));
+                            if !running {
+                                r.context_menu(|ui| {
+                                    if ui.button(if p.prior.is_some() { "Change the prior..." } else { "Set a prior..." }).clicked() { open_prior = Some(r.rect.right_top()); }
+                                    if p.prior.is_some() && ui.button("Remove the prior").clicked() { p.prior = None; changed = true; }
+                                });
+                            }
+                            if let Some(pr) = p.prior {
+                                let tag = ui.add(egui::Label::new(egui::RichText::new("prior").small().color(ui.visuals().hyperlink_color)).sense(egui::Sense::click()))
+                                    .on_hover_text(format!("Prior: {}\nClick to change it", pr.describe()));
+                                if tag.clicked() && !running { open_prior = Some(tag.rect.right_top()); }
+                            }
+                        });
+                    });
+                    if let Some(pos) = open_prior { self.prior_edit = Some((p.id.clone(), pos + egui::vec2(8.0, 0.0))); }
                     let speed = (p.start.abs() * 0.01).max(1e-6);
                     let range = p.range_ok().then(|| p.lower..=p.upper);
                     let mut dv = egui::DragValue::new(&mut p.start).speed(speed).custom_formatter(|v, _| num(v));
@@ -599,6 +622,22 @@ impl FitWorkspace {
             w.show(ctx, |ui| { changed |= settings_ui(ui, &mut project.fit); });
             self.settings_open &= open;
         }
+        if let Some((id, pos)) = self.prior_edit.clone() {
+            let mut open = true;
+            let mut close = false;
+            match project.params.iter_mut().find(|p| p.id == id) {
+                Some(p) => {
+                    egui::Window::new(format!("Prior on {}", p.shown())).open(&mut open).collapsible(false)
+                        .resizable(false).fixed_pos(pos).show(ctx, |ui| {
+                            changed |= prior_editor(ui, p);
+                            ui.add_space(6.0);
+                            if ui.add(Button::new("Done").size(ButtonSize::Small)).clicked() { close = true; }
+                        });
+                }
+                None => close = true,
+            }
+            if !open || close { self.prior_edit = None; }
+        }
         if self.ranges_open {
             let mut open = true;
             let mut w = egui::Window::new("Set ranges").open(&mut open).collapsible(false).resizable(false);
@@ -715,4 +754,71 @@ fn stat_chip(ui: &mut egui::Ui, label: &str, v: f64, tip: &str) {
 /// (done, total) of a running task, for the lower plot's progress line.
 fn progress_of<T: Send + 'static>(t: &Option<Task<T>>) -> Option<(usize, usize)> {
     t.as_ref().filter(|t| t.is_running()).map(|t| (t.progress.starts_done.load(Ordering::Relaxed), t.progress.starts_total.load(Ordering::Relaxed)))
+}
+
+/// The prior of one parameter, edited in a menu beside its name: none, or one of the offered kinds with its two
+/// numbers in plain words. Returns true if it changed.
+fn prior_editor(ui: &mut egui::Ui, p: &mut calib_core::ParamSetting) -> bool {
+    use calib_core::{PriorKind, PriorSetting};
+    let mut changed = false;
+    ui.set_max_width(420.0);
+    ui.weak("What is known about the value before the fit, for example from the literature. The fit then weighs the data against it.");
+    ui.add_space(4.0);
+    let now = p.prior.map(|q| q.kind);
+    if ui.radio(now.is_none(), "No prior (only the range)").clicked() && now.is_some() { p.prior = None; changed = true; }
+    for k in PriorKind::OFFERED {
+        if ui.radio(now == Some(k), k.label()).clicked() && now != Some(k) {
+            p.prior = Some(PriorSetting::around(k, p.start));
+            changed = true;
+        }
+    }
+    if let Some(k) = now.filter(|k| !PriorKind::OFFERED.contains(k)) { let _ = ui.radio(true, k.label()); }
+    if let Some(q) = &mut p.prior {
+        ui.add_space(4.0);
+        fn dv(v: &mut f64) -> egui::DragValue<'_> { let sp = (v.abs() * 0.01).max(1e-6); egui::DragValue::new(v).speed(sp).custom_formatter(|v, _| num(v)).update_while_editing(false) }
+        ui.horizontal(|ui| match q.kind {
+            PriorKind::Normal | PriorKind::Laplace => {
+                ui.label("about");
+                changed |= ui.add(dv(&mut q.a)).changed();
+                ui.label(if q.kind == PriorKind::Normal { "give or take" } else { "scale" });
+                changed |= ui.add(dv(&mut q.b).range(1e-300..=f64::MAX)).on_hover_text(if q.kind == PriorKind::Normal { "One standard deviation" } else { "The Laplace scale" }).changed();
+            }
+            PriorKind::LogNormal => {
+                let (mut m, mut f) = q.median_factor();
+                ui.label("about");
+                let a = ui.add(dv(&mut m).range(1e-12..=1e12)).changed();
+                ui.label("within a factor of");
+                let b = ui.add(dv(&mut f).range(1.0001..=1e12)).on_hover_text("95% of the prior lies between the value / factor and the value x factor").changed();
+                if a || b { q.set_median_factor(m, f); changed = true; }
+            }
+            PriorKind::Uniform => {
+                ui.label("from");
+                changed |= ui.add(dv(&mut q.a)).changed();
+                ui.label("to");
+                changed |= ui.add(dv(&mut q.b)).changed();
+            }
+            _ => {
+                changed |= ui.add(dv(&mut q.a)).changed();
+                ui.label(";");
+                changed |= ui.add(dv(&mut q.b)).changed();
+            }
+        });
+        match q.to_engine() {
+            Ok(_) => { ui.weak(q.describe()); }
+            Err(e) => { ui.colored_label(ui.visuals().error_fg_color, e); }
+        }
+        if !p.estimate { ui.colored_label(ui.visuals().warn_fg_color, "The prior only counts when the parameter is ticked for estimation."); }
+    }
+    changed
+}
+
+/// Why there are no quick (Fisher) verdicts, in plain words, and what to do instead.
+pub(crate) fn quick_unavailable(c: &Compiled, e: &str) -> String {
+    let prior = c.def.params.iter().filter(|p| p.estimate)
+        .any(|p| p.prior.is_some_and(|q| !(q.is_normal() || q.is_uniform())));
+    if prior {
+        "No quick verdicts: they need priors of the normal or uniform kind. Check with profiles (Uncertainty tab) gives the intervals and verdicts.".into()
+    } else {
+        format!("No quick verdicts: {e}")
+    }
 }

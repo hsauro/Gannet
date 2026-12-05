@@ -89,3 +89,34 @@ fn scale_factor_round_trip() {
     let g2 = c2.free.iter().find(|f| f.label.contains("scale factor")).unwrap().id.clone();
     assert!((value(&c1, &s1, "scale__S1__Time_course") / value(&c2, &s2, &g2) - 1.0).abs() < 0.01);
 }
+
+#[test]
+fn priors_pull_the_fit_and_survive_petab() {
+    use calib_core::{PriorKind, PriorSetting};
+    // the example's true k1 is 0.4: a tight prior at 0.3 pulls it down; the likelihood leaves the prior out
+    let mut p = demo::example_project().unwrap();
+    for q in &mut p.params { q.estimate = true; }
+    let (c0, s0) = fit(&p);
+    assert_eq!(s0.prior, 0.0);
+    let k = p.params.iter().position(|q| q.id == "k1").unwrap();
+    p.params[k].prior = Some(PriorSetting { kind: PriorKind::Normal, a: 0.3, b: 0.005 });
+    let (c1, s1) = fit(&p);
+    let (free, pulled) = (value(&c0, &s0, "k1"), value(&c1, &s1, "k1"));
+    assert!(pulled < free - 0.03 && pulled > 0.29, "k1 {free} -> {pulled}");
+    assert!(s1.prior != 0.0 && (s1.neg_log_lik() - (s1.nllh - s1.prior)).abs() < 1e-12);
+    assert!(s1.neg_log_lik() > s0.neg_log_lik(), "the pulled fit matches the data less well");
+    // a normal prior keeps the problem least squares: the quick (Fisher) verdicts still work
+    assert!(c1.quick(&s1.theta).is_ok());
+    // log-normal in plain words, and back
+    let mut ln = PriorSetting::around(PriorKind::LogNormal, 0.4);
+    let (m, f) = ln.median_factor();
+    assert!((m - 0.4).abs() < 1e-12 && (f - 3.0).abs() < 1e-9);
+    ln.set_median_factor(2.0, 10.0);
+    assert!(ln.describe().contains("about 2, within a factor of 10"));
+    // PEtab round trip keeps the prior
+    let (q, notes) = round_trip(&p, "prior");
+    assert!(notes.is_empty(), "{notes:?}");
+    let back = q.params.iter().find(|x| x.id == "k1").unwrap().prior.expect("prior kept");
+    assert_eq!(back.kind, PriorKind::Normal);
+    assert!((back.a - 0.3).abs() < 1e-12 && (back.b - 0.005).abs() < 1e-12);
+}

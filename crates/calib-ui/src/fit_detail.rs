@@ -86,7 +86,7 @@ impl FitWorkspace {
     pub(crate) fn statistics_tab(&mut self, ui: &mut egui::Ui, project: &Project) {
         let Some(r) = &self.result else { ui.label("Run a fit to see how the optimizer ran and how well the model fits."); return; };
         let st = match &r.stats { Ok(s) => s, Err(e) => { ui.colored_label(ui.visuals().warn_fg_color, format!("No statistics: {e}")); return; } };
-        let (run, fit) = (tables::run_rows(&r.summary, Some(r.threads)), tables::fit_rows(r.summary.nllh, st));
+        let (run, fit) = (tables::run_rows(&r.summary, Some(r.threads)), tables::fit_rows(&r.summary, st));
         let (per_set, per_q) = tables::breakdown(project, st);
         let show_q = per_q.len() > per_set.len();
         let mut copy = false;
@@ -139,6 +139,14 @@ impl FitWorkspace {
         ui.weak("Standard errors assume the model is close to linear near the best fit. For log-scale parameters they are approximate; profiles (Uncertainty tab) are more reliable.");
         let cells: Vec<Vec<String>> = rows.iter().map(|r| r.cells.clone()).collect();
         let mut text = tables::text_table(&tables::EST_HEAD, &cells);
+        let priors: Vec<Vec<String>> = tables::priors(&r.compiled).into_iter().map(|(l, d)| vec![l, d]).collect();
+        if !priors.is_empty() {
+            heading(ui, "Priors");
+            table_ui(ui, "calib_priors", &["Parameter", "Prior"], &priors, &[]);
+            ui.weak("The estimates combine the data with these priors. Right-click a parameter in the grid to change one.");
+            text += "\nPriors\n";
+            text += &tables::text_table(&["Parameter", "Prior"], &priors);
+        }
         match &r.quick {
             Ok(q) => if let Some((labels, corr, cov)) = tables::matrices(&r.compiled, &r.summary, q) {
                 heading(ui, "Correlation matrix");
@@ -154,7 +162,7 @@ impl FitWorkspace {
                 text += "\nCovariance matrix\n";
                 text += &tables::text_table(&head, &cov_rows);
             },
-            Err(e) => { ui.colored_label(ui.visuals().warn_fg_color, format!("No standard errors: {e}")); }
+            Err(e) => { ui.colored_label(ui.visuals().warn_fg_color, crate::fit::quick_unavailable(&r.compiled, e).replace("No quick verdicts", "No standard errors")); }
         }
         if copy { ui.ctx().copy_text(text); }
     }

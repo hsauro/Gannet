@@ -280,6 +280,12 @@ pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quic
     }).collect();
     o += &html_table(&head, &rows, &tables::EST_TIPS, Some(7));
     o += "<p class='note'>Standard errors come from the curvature of the fit at the best values and assume the model is close to linear there;           for log-scale parameters they are approximate. The 95% interval is from the profile where one was run.</p>";
+    let priors: Vec<Vec<String>> = tables::priors(c).into_iter().map(|(l, d)| vec![l, d]).collect();
+    if !priors.is_empty() {
+        o += "<h3>Priors</h3>";
+        o += &html_table(&["Parameter", "Prior"], &priors, &[], None);
+        o += "<p class='note'>The estimates combine the data with these priors. -log L, AIC and BIC leave the priors out.</p>";
+    }
     if let Some(q) = quick {
         let notes = c.correlation_notes(q);
         if !notes.is_empty() { o += "<ul>"; for n in notes { o += &format!("<li>{}</li>", esc(&n)); } o += "</ul>"; }
@@ -301,7 +307,7 @@ pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quic
     match c.fit_stats(&s.theta) {
         Ok(st) => {
             o += "<h2>How well the model fits</h2>";
-            let fit = tables::fit_rows(s.nllh, &st);
+            let fit = tables::fit_rows(s, &st);
             o += &html_rows(&fit);
             let (per_set, per_q) = tables::breakdown(project, &st);
             o += "<h3>Per data set</h3>";
