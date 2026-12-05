@@ -1,0 +1,16 @@
+[package]
+name = "calib-app"
+description = "Standalone shell for the model calibration screens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "calib-app"
+path = "src/main.rs"
+
+[dependencies]
+calib-ui = { workspace = true }
+egui = { workspace = true }
+eframe = { workspace = true }
+egui-elegance = { workspace = true }

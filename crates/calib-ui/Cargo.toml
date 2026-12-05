@@ -1,0 +1,12 @@
+[package]
+name = "calib-ui"
+description = "Model calibration screens (egui + egui-elegance), embeddable in a host app such as Hwacha"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+calib-core = { workspace = true }
+egui = { workspace = true }
+egui-elegance = { workspace = true }
+egui_plot = { workspace = true }

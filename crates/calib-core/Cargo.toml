@@ -1,0 +1,11 @@
+[package]
+name = "calib-core"
+description = "Model calibration core: project model, problem compiler and fit job runner (no UI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+roadrunner_nitro = { workspace = true }
+antimony = { workspace = true }
+rayon = { workspace = true }

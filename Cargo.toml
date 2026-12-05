@@ -1,0 +1,31 @@
+# Model calibration GUI: a UI-free core, the calibration screens, and a standalone shell.
+# Spec: https://claude.ai/artifact/2UWUxfYeeVFwfM7epAp32E
+[workspace]
+resolver = "3"
+members = ["crates/calib-core", "crates/calib-ui", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+
+[workspace.dependencies]
+# The engine: the local checkout (D:\Documents\Rust\libroadrunner_nitro).
+roadrunner_nitro = { path = "../libroadrunner_nitro" }
+antimony = { package = "antimony-rs", path = "../libroadrunner_nitro/crates/antimony", features = ["sbml"] }
+rayon = "1.12"
+# Same versions as Hwacha, so calib-ui can later be embedded there.
+egui = "0.37"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui-elegance = "0.21"
+egui_plot = "0.38"
+calib-core = { path = "crates/calib-core" }
+calib-ui = { path = "crates/calib-ui" }
+
+# Dependencies optimised in debug builds too: the engine (simulation, Cranelift) is far too slow unoptimised.
+# Our own crates stay unoptimised for fast rebuilds and debugging.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+codegen-units = 4
