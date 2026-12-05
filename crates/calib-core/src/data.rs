@@ -207,6 +207,10 @@ pub struct Column {
     /// quantity (another lab or instrument); otherwise one estimated error per measured quantity.
     #[serde(default)]
     pub own_error: bool,
+    /// Measured columns with a scale factor: one per value of the data set's Group column (each blot or plate),
+    /// rather than one for the data set.
+    #[serde(default)]
+    pub scale_per_group: bool,
     /// Measured columns: the data are compared on a log10 scale (fold changes, log-normal data).
     #[serde(default)]
     pub log_data: bool,
@@ -279,6 +283,10 @@ pub struct Dataset {
 }
 
 impl Dataset {
+    /// Column `c` (a Measured column of this data set) has one scale factor per value of the Group column.
+    pub fn scales_per_group(&self, c: &Column) -> bool {
+        c.scale_per_group && !c.share_scale && matches!(c.measure, Measure::Scaled | Measure::ScaledWithBackground) && self.group_column().is_some()
+    }
     /// The pre-equilibration conditions in effect (only with `StartChoice::AtRestOther`).
     pub fn preeq_in_effect(&self) -> &[CondSetting] { if self.start == StartChoice::AtRestOther { &self.preeq_conditions } else { &[] } }
     pub fn n_rows(&self) -> usize { self.columns.first().map_or(0, |c| c.values.len()) }
@@ -329,7 +337,7 @@ impl Dataset {
             let name = if n.is_empty() { format!("column {}", k + 1) } else { n };
             let values: Vec<Option<f64>> = raw.iter().map(|s| parse_number(s)).collect();
             let numeric = raw.iter().zip(&values).all(|(s, v)| v.is_some() || is_blank(s));
-            Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false,
+            Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, scale_per_group: false,
                      measure: Measure::Is, expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false }
         }).collect();
         Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![],

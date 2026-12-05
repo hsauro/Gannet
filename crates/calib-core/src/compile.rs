@@ -8,7 +8,7 @@
 
 use crate::data::{CondSetting, Dataset, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 use crate::model::ModelInfo;
-use crate::project::{Project, cond_unknown_id, scale_ids};
+use crate::project::{Project, cond_unknown_id, scale_group_ids, scale_ids};
 use roadrunner_nitro::fit::predict::{PredPoint, Prediction};
 use roadrunner_nitro::fit::{Measurement, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value, fisher};
 use std::collections::HashMap;
@@ -373,16 +373,31 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             };
             // an error of its own: its own observable and error parameters, named after the data set
             let own = if c.own_error { format!("__{}", slug(&d.name)) } else { String::new() };
-            let obs = format!("obs_{side}__{code}{}{own}", if c.log_data { "__log" } else { "" });
-            let (sid, bid) = scale_ids(&c.name, &d.name, c.share_scale);
-            let obs_params = match c.measure {
-                Measure::Scaled => vec![Value::Par(sid.clone())],
-                Measure::ScaledWithBackground => vec![Value::Par(sid.clone()), Value::Par(bid.clone())],
+            let base_obs = format!("obs_{side}__{code}{}{own}", if c.log_data { "__log" } else { "" });
+            // the scale factor and background as observable parameters; with one per group, each group's own
+            // observable (so a drawn curve takes its own group's scale)
+            let per_group = d.scales_per_group(c);
+            let params_of = |ids: (String, String)| match c.measure {
+                Measure::Scaled => vec![Value::Par(ids.0)],
+                Measure::ScaledWithBackground => vec![Value::Par(ids.0), Value::Par(ids.1)],
                 _ => vec![],
             };
-            for v in &obs_params { if let Value::Par(p) = v { if !used_unknowns.contains(p) { used_unknowns.push(p.clone()); } } }
+            let obs_of = |g: Option<&str>| -> (String, Vec<Value>) {
+                match g.filter(|_| per_group) {
+                    Some(g) => (format!("{base_obs}__g_{}", slug(g)), params_of(scale_group_ids(&c.name, &d.name, g))),
+                    None => (base_obs.clone(), params_of(scale_ids(&c.name, &d.name, c.share_scale))),
+                }
+            };
+            let mut obs_list: Vec<String> = vec![];
+            for (run, _, _) in &runs {
+                let (o, ps) = obs_of(run.group.as_deref());
+                for v in &ps { if let Value::Par(p) = v { if !used_unknowns.contains(p) { used_unknowns.push(p.clone()); } } }
+                if !obs_list.contains(&o) { obs_list.push(o); }
+            }
             // in Suggest, a robust (Laplace) error is taken as normal so the problem stays least squares
             let robust = choice == NoiseChoice::Robust && purpose == Purpose::Fit;
+            for obs in &obs_list {
+            let obs = obs.clone();
             if !obs_ids.contains(&obs) {
                 let lg = if c.log_data { "_log" } else { "" };
                 let (sig, rel, lap) = (format!("sigma_{t}{lg}{own}"), format!("sigmarel_{t}{own}"), format!("laplace_{t}{lg}{own}"));
@@ -413,6 +428,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
                                                  transform: if c.log_data { Scale::Log10 } else { Scale::Lin } });
                 obs_ids.push(obs.clone());
             }
+            }
             // relative errors: one value per column, from its own data
             let vals: Vec<f64> = c.values.iter().flatten().copied().collect();
             let rel_sigma = {
@@ -425,6 +441,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
                 (if s > 0.0 { s } else { 1.0 }) / d.weight.max(1e-12).sqrt()
             };
             for (run, cond, preeq) in &runs {
+                let (obs, obs_params) = obs_of(run.group.as_deref());
                 let si = series.len();
                 let mut s = Series { dataset: i, column: c.name.clone(), target: c.model_side(), output: obs.clone(), run: run.label.clone(),
                                      group: run.group.clone().unwrap_or_default(), free_scale: c.measure != Measure::Is, points: vec![], sd: vec![] };

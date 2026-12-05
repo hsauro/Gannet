@@ -288,6 +288,11 @@ pub fn unknown_id(target: &str, dataset: &str, group: Option<&str>) -> String {
 
 /// The ids of the scale factor and the background of Measured column `column` of data set `dataset` (shared:
 /// one pair for every data set with a column of that name).
+/// The scale factor and background of column `column` for one group value of a data set.
+pub fn scale_group_ids(column: &str, dataset: &str, group: &str) -> (String, String) {
+    (format!("scale__{}__{}__{}", slug(column), slug(dataset), slug(group)), format!("background__{}__{}__{}", slug(column), slug(dataset), slug(group)))
+}
+
 pub fn scale_ids(column: &str, dataset: &str, shared: bool) -> (String, String) {
     if shared { (format!("scale__{}", slug(column)), format!("background__{}", slug(column))) }
     else { (format!("scale__{}__{}", slug(column), slug(dataset)), format!("background__{}__{}", slug(column), slug(dataset))) }
@@ -360,13 +365,19 @@ impl Project {
             }
             for c in d.measured() {
                 if !matches!(c.measure, Measure::Scaled | Measure::ScaledWithBackground) { continue; }
-                let (sid, bid) = scale_ids(&c.name, &d.name, c.share_scale);
-                let whose = if c.share_scale { String::new() } else { format!(", {}", d.name) };
-                add(ParamSetting { id: sid, estimate: true, start: 1.0, lower: 1e-4, upper: 1e4, log: true, label: Some(format!("{} scale factor{whose}", c.name)), prior: None });
-                if c.measure == Measure::ScaledWithBackground {
-                    let m = c.values.iter().flatten().fold(0.0f64, |a, v| a.max(v.abs()));
-                    let m = if m > 0.0 { m } else { 1.0 };
-                    add(ParamSetting { id: bid, estimate: true, start: 0.0, lower: -m, upper: m, log: false, label: Some(format!("{} background{whose}", c.name)), prior: None });
+                let m = c.values.iter().flatten().fold(0.0f64, |a, v| a.max(v.abs()));
+                let m = if m > 0.0 { m } else { 1.0 };
+                // one pair for the data set (or shared by all), or one per group value
+                let pairs: Vec<((String, String), String)> = if d.scales_per_group(c) {
+                    d.group_values().iter().map(|g| (scale_group_ids(&c.name, &d.name, g), format!(", {} ({g})", d.name))).collect()
+                } else {
+                    vec![(scale_ids(&c.name, &d.name, c.share_scale), if c.share_scale { String::new() } else { format!(", {}", d.name) })]
+                };
+                for ((sid, bid), whose) in pairs {
+                    add(ParamSetting { id: sid, estimate: true, start: 1.0, lower: 1e-4, upper: 1e4, log: true, label: Some(format!("{} scale factor{whose}", c.name)), prior: None });
+                    if c.measure == Measure::ScaledWithBackground {
+                        add(ParamSetting { id: bid, estimate: true, start: 0.0, lower: -m, upper: m, log: false, label: Some(format!("{} background{whose}", c.name)), prior: None });
+                    }
                 }
             }
         }

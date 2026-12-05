@@ -8,7 +8,7 @@
 use crate::compile::Compiled;
 use crate::data::{Column, CondSetting, Dataset, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 use crate::model::ModelInfo;
-use crate::project::{ParamSetting, PriorSetting, Project, cond_unknown_id, scale_ids};
+use crate::project::{ParamSetting, PriorSetting, Project, cond_unknown_id, scale_group_ids, scale_ids};
 use roadrunner_nitro::fit::{Measurement, ParamDef, ProblemDef, Scale, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -291,21 +291,37 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         names.push(dname.clone());
         // every member's measurements, with its input value
         let ms: Vec<(Option<f64>, &Measurement)> = u.members.iter().flat_map(|(g, dose)| groups[*g].1.iter().map(move |m| (*dose, *m))).collect();
-        // observables in order of appearance; one row per (input value, time, replicate)
+        // observables in order of appearance
         let mut obs: Vec<&str> = vec![];
         for (_, m) in &ms { if !obs.contains(&m.observable.as_str()) { obs.push(&m.observable); } }
-        let mut rows: Vec<(Option<f64>, f64, HashMap<&str, (f64, Option<f64>)>)> = vec![];
+        // observables whose scale (its parameters) differs between measurements: a Group column names each
+        // measurement's scale (the PEtab parameter), and the column gets one scale factor per group
+        let par_key = |m: &Measurement| m.observable_parameters.iter().map(|v| match v { Value::Par(p) => p.clone(), Value::Num(x) => format!("{x}"), Value::Expr(e) => e.clone() }).collect::<Vec<_>>();
+        let varying: Vec<&str> = obs.iter().copied().filter(|o| {
+            let mut keys: Vec<Vec<String>> = ms.iter().filter(|(_, m)| m.observable == *o).map(|(_, m)| par_key(m)).collect();
+            keys.sort();
+            keys.dedup();
+            keys.len() > 1 && ms.iter().filter(|(_, m)| m.observable == *o).all(|(_, m)| matches!(m.observable_parameters.first(), Some(Value::Par(_))))
+        }).collect();
+        let group_of = |m: &Measurement| -> String {
+            if !varying.contains(&m.observable.as_str()) { return if varying.is_empty() { String::new() } else { "all".into() }; }
+            match m.observable_parameters.first() { Some(Value::Par(p)) => p.clone(), _ => "all".into() }
+        };
+        // one row per (input value, group, time, replicate)
+        type Row<'m> = (Option<f64>, f64, String, HashMap<&'m str, (f64, Option<f64>)>);
+        let mut rows: Vec<Row> = vec![];
         for (dose, m) in &ms {
             let sd = match m.noise_parameters.first() { Some(Value::Num(x)) => Some(*x), _ => None };
-            let same = |r: &(Option<f64>, f64, HashMap<&str, (f64, Option<f64>)>)| r.0.map(f64::to_bits) == dose.map(f64::to_bits) && r.1.to_bits() == m.time.to_bits();
-            match rows.iter_mut().find(|r| same(r) && !r.2.contains_key(m.observable.as_str())) {
-                Some(r) => { r.2.insert(&m.observable, (m.value, sd)); }
-                None => rows.push((*dose, m.time, HashMap::from([(m.observable.as_str(), (m.value, sd))]))),
+            let g = group_of(m);
+            let same = |r: &Row| r.0.map(f64::to_bits) == dose.map(f64::to_bits) && r.1.to_bits() == m.time.to_bits() && r.2 == g;
+            match rows.iter_mut().find(|r| same(r) && !r.3.contains_key(m.observable.as_str())) {
+                Some(r) => { r.3.insert(&m.observable, (m.value, sd)); }
+                None => rows.push((*dose, m.time, g, HashMap::from([(m.observable.as_str(), (m.value, sd))]))),
             }
         }
-        rows.sort_by(|a, b| a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0)).then(a.1.total_cmp(&b.1)));
+        rows.sort_by(|a, b| a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0)).then(a.2.cmp(&b.2)).then(a.1.total_cmp(&b.1)));
         let mk = |name: String, role: Role, values: Vec<Option<f64>>| Column {
-            name, role, text: vec![], numeric: true, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, measure: Measure::Is,
+            name, role, text: vec![], numeric: true, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, scale_per_group: false, measure: Measure::Is,
             expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false, values,
         };
         let mut cols = vec![];
@@ -315,12 +331,30 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             cols.push(ic);
         }
         if !*ss && u.fixed_time.is_none() { cols.push(mk("time".into(), Role::Time, rows.iter().map(|r| Some(r.1)).collect())); }
+        if !varying.is_empty() {
+            let mut gc = mk("scale".into(), Role::Group, vec![None; rows.len()]);
+            (gc.text, gc.numeric) = (rows.iter().map(|r| r.2.clone()).collect(), false);
+            cols.push(gc);
+        }
         let ms: Vec<&Measurement> = ms.iter().map(|x| x.1).collect();
         for o in &obs {
             let od = def.observables.iter().find(|x| x.id == *o).ok_or(format!("observable {o} is not in the observable table"))?;
             let first = ms.iter().find(|m| m.observable == *o).unwrap();
             let map = map_observable(o, &od.formula, &first.observable_parameters, &species, &mut notes);
-            let mut col = mk(o.to_string(), Role::Measured, rows.iter().map(|r| r.2.get(o).map(|v| v.0)).collect());
+            let mut col = mk(o.to_string(), Role::Measured, rows.iter().map(|r| r.3.get(o).map(|v| v.0)).collect());
+            // one scale factor per group: each group's PEtab parameters carried onto its own
+            if varying.contains(o) && matches!(map.measure, Measure::Scaled | Measure::ScaledWithBackground) {
+                col.scale_per_group = true;
+                let mut seen: Vec<String> = vec![];
+                for m in ms.iter().filter(|m| m.observable == *o) {
+                    let g = group_of(m);
+                    if seen.contains(&g) { continue; }
+                    let (sid, bid) = scale_group_ids(o, &dname, &g);
+                    if let Some(Value::Par(p)) = m.observable_parameters.first() { carry.push((sid, p.clone())); }
+                    if let Some(Value::Par(p)) = m.observable_parameters.get(1) { carry.push((bid, p.clone())); }
+                    seen.push(g);
+                }
+            }
             (col.measure, col.target, col.expr) = (map.measure, map.target.clone(), map.expr.clone());
             col.log_data = od.transform != Scale::Lin;
             if od.transform == Scale::Log { notes.push(format!("Observable {o} uses a natural-log transform; it is compared on a log10 scale here.")); }
@@ -335,7 +369,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             if od.noise == roadrunner_nitro::fit::Noise::Laplace { col.noise = NoiseChoice::Robust; }
             else if per_point || constant.is_some() {
                 col.noise = NoiseChoice::FromColumn;
-                let sd: Vec<Option<f64>> = rows.iter().map(|r| r.2.get(o).map(|v| v.1.or(constant).unwrap_or(f64::NAN)).filter(|x| x.is_finite())).collect();
+                let sd: Vec<Option<f64>> = rows.iter().map(|r| r.3.get(o).map(|v| v.1.or(constant).unwrap_or(f64::NAN)).filter(|x| x.is_finite())).collect();
                 cols.push(col);
                 cols.push(mk(format!("{o}_sd"), Role::Error { of: o.to_string() }, sd));
                 if let Some(p) = &map.scale_par { carry.push((scale_ids(o, &dname, false).0, p.clone())); }

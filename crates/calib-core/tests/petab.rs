@@ -222,3 +222,61 @@ fn at_rest_under_other_conditions_round_trip() {
     assert_eq!(labels.len(), 2, "{labels:?}");
     assert!(labels.iter().any(|l| l.contains("before the run")), "{labels:?}");
 }
+
+/// The time course example measured on two blots in one file: S1 at scale 2 on blot A, at scale 5 on blot B.
+fn two_blots() -> Project {
+    use calib_core::{Dataset, Role};
+    let p0 = demo::example_project().unwrap();
+    let d0 = &p0.datasets[0];
+    let (t, s1) = (&d0.columns[0].values, &d0.columns[1].values);
+    let mut csv = String::from("time,blot,S1\n");
+    for (blot, f) in [("A", 2.0), ("B", 5.0)] {
+        for r in 0..t.len() { if let (Some(x), Some(y)) = (t[r], s1[r]) { csv += &format!("{x},{blot},{}\n", y * f); } }
+    }
+    let mut d = Dataset::parse(&csv, "Blots", "test").unwrap();
+    for c in &mut d.columns {
+        match c.name.as_str() {
+            "time" => c.role = Role::Time,
+            "blot" => c.role = Role::Group,
+            _ => { c.role = Role::Measured; c.target = "S1".into(); c.measure = Measure::Scaled; c.scale_per_group = true; }
+        }
+    }
+    let mut p = p0.clone();
+    p.datasets = vec![d];
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    p.sync_params(&info);
+    for q in &mut p.params { q.estimate = true; }
+    p
+}
+
+#[test]
+fn one_scale_factor_per_group() {
+    let p = two_blots();
+    let scales: Vec<&str> = p.params.iter().filter(|q| q.id.starts_with("scale__")).map(|q| q.shown()).collect();
+    assert_eq!(scales, vec!["S1 scale factor, Blots (A)", "S1 scale factor, Blots (B)"]);
+    let (c, s) = fit(&p);
+    let sc = |g: &str| value(&c, &s, &format!("scale__S1__Blots__{g}"));
+    assert!((sc("A") - 2.0).abs() < 0.2 && (sc("B") - 5.0).abs() < 0.5, "A {} B {}", sc("A"), sc("B"));
+    // a PEtab round trip fits the same
+    let (q, notes) = round_trip(&p, "blots");
+    assert!(notes.is_empty(), "{notes:?}");
+    let (_, s2) = fit(&q);
+    assert!((s.nllh - s2.nllh).abs() < 1e-2, "{} vs {}", s.nllh, s2.nllh);
+    // a PEtab problem with ONE observable whose scale differs per measurement: a Group column, one scale per group
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    let mut def = compile(&p, &info).unwrap().def.clone();
+    let ids: Vec<String> = def.observables.iter().map(|o| o.id.clone()).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    for m in &mut def.measurements { if m.observable == ids[1] { m.observable = ids[0].clone(); } }
+    def.observables.retain(|o| o.id == ids[0]);
+    let back = calib_core::petab::import_def(&def, "blots").unwrap();
+    assert!(back.notes.is_empty(), "{:?}", back.notes);
+    let d = &back.project.datasets[0];
+    assert!(d.group_column().is_some_and(|g| g.name == "scale"));
+    assert!(d.measured().all(|c| c.scale_per_group));
+    let mut q = back.project;
+    for x in &mut q.params { if x.id == "k1" || x.id == "k2" { x.estimate = true; } }
+    let (c3, s3) = fit(&q);
+    assert_eq!(c3.free.iter().filter(|f| f.id.starts_with("scale__")).count(), 2);
+    assert!((s.nllh - s3.nllh).abs() < 1e-2, "{} vs {}", s.nllh, s3.nllh);
+}

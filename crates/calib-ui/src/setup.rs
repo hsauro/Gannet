@@ -471,6 +471,7 @@ fn measured_lines(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, species: &[Str
     let errs: Vec<(String, String)> = d.columns.iter().filter_map(|c| match &c.role { Role::Error { of } => Some((of.clone(), c.name.clone())), _ => None }).collect();
     let mut any = false;
     let mut relative = false;
+    let gname = d.group_column().map(|g| g.name.clone());
     for (m, (k, c)) in d.columns.iter_mut().enumerate().filter(|(_, c)| c.role == Role::Measured).enumerate() {
         any = true;
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -513,8 +514,29 @@ fn measured_lines(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, species: &[Str
             }
             if matches!(c.measure, Measure::Scaled | Measure::ScaledWithBackground) {
                 let what = if c.measure == Measure::Scaled { "scale factor" } else { "scale factor and background" };
-                changed |= ui.add(Checkbox::new(&mut c.share_scale, format!("Share the {what} with every data set that has a column {}", c.name))).changed();
-                ui.weak(format!("Otherwise this data set has its own {what} (as each blot or plate is scaled differently). It appears in the parameter grid."));
+                match &gname {
+                    // with a Group column: own, one per group (each blot or plate), or shared
+                    Some(g) => {
+                        let now = if c.share_scale { 2 } else if c.scale_per_group { 1 } else { 0 };
+                        let labels = [format!("one {what} for this data set"), format!("one {what} per {g} (each blot or plate)"),
+                                      format!("one {what} shared with every data set that has a column {}", c.name)];
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Scale:");
+                            egui::ComboBox::from_id_salt(("calib_scale_kind", sel, k)).selected_text(labels[now].clone()).show_ui(ui, |ui| {
+                                for (j, l) in labels.iter().enumerate() {
+                                    if ui.selectable_label(now == j, l).clicked() && now != j {
+                                        (c.share_scale, c.scale_per_group) = (j == 2, j == 1);
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    None => {
+                        changed |= ui.add(Checkbox::new(&mut c.share_scale, format!("Share the {what} with every data set that has a column {}", c.name))).changed();
+                        ui.weak(format!("Otherwise this data set has its own {what} (as each blot or plate is scaled differently). It appears in the parameter grid."));
+                    }
+                }
             }
             egui::CollapsingHeader::new("More").id_salt(("calib_more", sel, k)).show(ui, |ui| {
                 changed |= ui.add(Checkbox::new(&mut c.log_data, "Compare on a log scale (fold changes, log-normal data)")).changed();
