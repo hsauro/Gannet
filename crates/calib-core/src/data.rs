@@ -111,6 +111,10 @@ pub struct CondSetting {
     pub shared: String,
 }
 
+/// Something set to a new value at a time during each run: a dose added at t = 10, a washout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimedChange { pub time: f64, pub set: CondSetting }
+
 impl CondSetting {
     pub fn known(target: &str, value: f64) -> CondSetting { CondSetting { target: target.into(), value, unknown: false, shared: String::new() } }
     pub fn unknown(target: &str) -> CondSetting { CondSetting { target: target.into(), value: 0.0, unknown: true, shared: String::new() } }
@@ -275,6 +279,9 @@ pub struct Dataset {
     /// With `StartChoice::AtRestOther`: what differs from the model while the system comes to rest.
     #[serde(default)]
     pub preeq_conditions: Vec<CondSetting>,
+    /// What is set to a new value at a time during each run (in time order on screen).
+    #[serde(default)]
+    pub changes: Vec<TimedChange>,
     #[serde(default)]
     pub readout: ReadOut,
     /// Weight multiplier for errors relative to the data (COPASI style).
@@ -312,7 +319,7 @@ impl Dataset {
     }
     /// The data set has inputs or groups, or is not read along a time course: the start and read-out line applies.
     pub fn needs_start_line(&self) -> bool {
-        self.inputs().next().is_some() || self.group_column().is_some() || self.readout != ReadOut::EachTime || !self.conditions.is_empty()
+        self.inputs().next().is_some() || self.group_column().is_some() || self.readout != ReadOut::EachTime || !self.conditions.is_empty() || !self.changes.is_empty()
     }
 
     /// Parse CSV, TSV or semicolon-separated text with a header row.
@@ -340,7 +347,7 @@ impl Dataset {
             Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, scale_per_group: false,
                      measure: Measure::Is, expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false }
         }).collect();
-        Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![],
+        Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![], changes: vec![],
                      start: StartChoice::ModelInitial, readout: ReadOut::EachTime, weight: 1.0 })
     }
 

@@ -5,7 +5,7 @@
 use crate::plots::{self, PlotSeries, XAxis};
 use crate::{Editor, level_color, num, series_color};
 use calib_core::data::{match_name, match_species};
-use calib_core::{Compiled, CondSetting, Dataset, GroupSetting, Issue, Level, Measure, ModelInfo, NoiseChoice, Project, ReadOut, Role, StartChoice, Step};
+use calib_core::{Compiled, CondSetting, TimedChange, Dataset, GroupSetting, Issue, Level, Measure, ModelInfo, NoiseChoice, Project, ReadOut, Role, StartChoice, Step};
 use elegance::{Button, ButtonSize, Checkbox};
 use std::sync::Arc;
 
@@ -322,6 +322,15 @@ impl Setup {
                 ui.add_space(6.0);
                 // A and D. what each column measures, and its errors
                 changed |= measured_lines(ui, d, sel, &species, several_sets);
+                if d.changes.is_empty() && d.readout == ReadOut::EachTime {
+                    ui.add_space(6.0);
+                    if ui.add(Button::new("Something changes during the run (a dose added later, a washout)...").size(ButtonSize::Small).outline())
+                        .on_hover_text("Set a model quantity to a new value at a time during each run of this data set").clicked() {
+                        let t = d.time_column().and_then(|c| c.values.iter().flatten().copied().filter(|t| *t > 0.0).reduce(f64::min)).unwrap_or(1.0);
+                        d.changes.push(TimedChange { time: t, set: CondSetting::known("", 0.0) });
+                        changed = true;
+                    }
+                }
             });
         });
         changed
@@ -359,29 +368,63 @@ fn cond_rows(ui: &mut egui::Ui, salt: (&str, usize, String), conds: &mut Vec<Con
                 for (id, label) in settable { changed |= ui.selectable_value(&mut c.target, id.clone(), label).changed(); }
             });
             ui.label("was");
-            let speed = (c.value.abs() * 0.01).max(1e-3);
-            changed |= ui.add_enabled(!c.unknown, egui::DragValue::new(&mut c.value).speed(speed)).changed();
-            changed |= ui.add(Checkbox::new(&mut c.unknown, "unknown - estimate it")).changed();
-            if !c.unknown && !c.shared.is_empty() { c.shared.clear(); changed = true; }
-            // an unknown: this run's own, or one value shared with other runs (named A, B, ...)
-            if c.unknown && !c.target.is_empty() {
-                let names: Vec<&str> = shares.iter().filter(|s| s.0 == c.target).map(|s| s.1.as_str()).collect();
-                let shown = if c.shared.is_empty() { "only here".to_string() } else { format!("shared ({})", c.shared) };
-                egui::ComboBox::from_id_salt((salt.0, salt.1, salt.2.clone(), k, "share")).selected_text(shown).show_ui(ui, |ui| {
-                    if ui.selectable_label(c.shared.is_empty(), "only here: its own value").clicked() { c.shared.clear(); changed = true; }
-                    for n in &names {
-                        if ui.selectable_label(c.shared == *n, format!("shared ({n}): the same value as every run marked {n}")).clicked() { c.shared = n.to_string(); changed = true; }
-                    }
-                    let next = (b'A'..=b'Z').map(|b| (b as char).to_string()).find(|l| !names.contains(&l.as_str())).unwrap_or_else(|| "new".into());
-                    if ui.selectable_label(false, format!("new shared value ({next})")).clicked() { c.shared = next; changed = true; }
-                }).response.on_hover_text("A shared unknown is one estimated value used by every run, in any data set, that marks this quantity unknown with the same name.");
-            }
+            changed |= value_unknown_share(ui, (salt.0, salt.1, salt.2.clone(), k), c, shares);
             if ui.add(Button::new("x").size(ButtonSize::Small).outline()).on_hover_text("Remove this condition").clicked() { remove = Some(k); }
         });
     }
     if let Some(k) = remove { conds.remove(k); changed = true; }
     if ui.add(Button::new("+ Add").size(ButtonSize::Small).outline()).clicked() {
         conds.push(CondSetting::known("", 0.0));
+        changed = true;
+    }
+    changed
+}
+
+/// A condition's value: a number, or unknown (estimated), and for an unknown, this run's own or one shared value
+/// (named A, B, ...). Returns true if it changed.
+fn value_unknown_share(ui: &mut egui::Ui, salt: (&str, usize, String, usize), c: &mut CondSetting, shares: &[(String, String)]) -> bool {
+    let mut changed = false;
+    let speed = (c.value.abs() * 0.01).max(1e-3);
+    changed |= ui.add_enabled(!c.unknown, egui::DragValue::new(&mut c.value).speed(speed)).changed();
+    changed |= ui.add(Checkbox::new(&mut c.unknown, "unknown - estimate it")).changed();
+    if !c.unknown && !c.shared.is_empty() { c.shared.clear(); changed = true; }
+    if c.unknown && !c.target.is_empty() {
+        let names: Vec<&str> = shares.iter().filter(|s| s.0 == c.target).map(|s| s.1.as_str()).collect();
+        let shown = if c.shared.is_empty() { "only here".to_string() } else { format!("shared ({})", c.shared) };
+        egui::ComboBox::from_id_salt((salt.0, salt.1, salt.2, salt.3, "share")).selected_text(shown).show_ui(ui, |ui| {
+            if ui.selectable_label(c.shared.is_empty(), "only here: its own value").clicked() { c.shared.clear(); changed = true; }
+            for n in &names {
+                if ui.selectable_label(c.shared == *n, format!("shared ({n}): the same value as every run marked {n}")).clicked() { c.shared = n.to_string(); changed = true; }
+            }
+            let next = (b'A'..=b'Z').map(|b| (b as char).to_string()).find(|l| !names.contains(&l.as_str())).unwrap_or_else(|| "new".into());
+            if ui.selectable_label(false, format!("new shared value ({next})")).clicked() { c.shared = next; changed = true; }
+        }).response.on_hover_text("A shared unknown is one estimated value used by every run, in any data set, that marks this quantity unknown with the same name.");
+    }
+    changed
+}
+
+/// Changes during each run: "at time [4], [L] becomes [0]" rows, and + Add a change. Returns true if they changed.
+fn change_rows(ui: &mut egui::Ui, sel: usize, changes: &mut Vec<TimedChange>, settable: &[(String, String)], shares: &[(String, String)]) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for (k, ch) in changes.iter_mut().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("at time");
+            changed |= ui.add(egui::DragValue::new(&mut ch.time).speed(0.1).update_while_editing(false)).on_hover_text("When the change happens, in the model's time units").changed();
+            let c = &mut ch.set;
+            let shown = settable.iter().find(|s| s.0 == c.target).map_or_else(|| if c.target.is_empty() { "(choose)".into() } else { c.target.clone() }, |s| s.1.clone());
+            egui::ComboBox::from_id_salt(("calib_change", sel, k)).selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                for (id, label) in settable { changed |= ui.selectable_value(&mut c.target, id.clone(), label).changed(); }
+            });
+            ui.label("becomes");
+            changed |= value_unknown_share(ui, ("calib_change_v", sel, String::new(), k), c, shares);
+            if ui.add(Button::new("x").size(ButtonSize::Small).outline()).on_hover_text("Remove this change").clicked() { remove = Some(k); }
+        });
+    }
+    if let Some(k) = remove { changes.remove(k); changed = true; }
+    if ui.add(Button::new("+ Add a change").size(ButtonSize::Small).outline()).clicked() {
+        let t = changes.last().map_or(1.0, |c| c.time);
+        changes.push(TimedChange { time: t, set: CondSetting::known("", 0.0) });
         changed = true;
     }
     changed
@@ -460,6 +503,12 @@ fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: 
             ui.add_space(4.0);
             ui.weak("While coming to rest, different from the model (the run's own conditions apply after):");
             changed |= cond_rows(ui, ("calib_preeq", sel, String::new()), &mut d.preeq_conditions, settable, shares);
+        }
+        // changes during each run (a dose added later, a washout)
+        if !d.changes.is_empty() {
+            ui.add_space(4.0);
+            ui.weak("During each run:");
+            changed |= change_rows(ui, sel, &mut d.changes, settable, shares);
         }
     });
     changed

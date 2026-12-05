@@ -10,6 +10,7 @@ use crate::data::{CondSetting, Dataset, Measure, NoiseChoice, ReadOut, Role, Sta
 use crate::model::ModelInfo;
 use crate::project::{Project, cond_unknown_id, scale_group_ids, scale_ids};
 use roadrunner_nitro::fit::predict::{PredPoint, Prediction};
+use roadrunner_nitro::fit::petab2::{EXPERIMENT_PAR, add_period_events};
 use roadrunner_nitro::fit::{Measurement, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value, fisher};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -67,7 +68,15 @@ pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> 
             out.push(issue(Step::Connect, Level::Note, format!("{n}: with two inputs no model curve is drawn against the dose; the fit is not affected.")));
         }
         let groups = d.group_values();
-        let mut conds: Vec<&CondSetting> = d.conditions.iter().chain(d.preeq_in_effect()).collect();
+        let mut conds: Vec<&CondSetting> = d.conditions.iter().chain(d.preeq_in_effect()).chain(d.changes.iter().map(|c| &c.set)).collect();
+        // changes during a run: after its start, and meaningful only along a time course
+        let start = match d.start { StartChoice::StartAt(t) => t, _ => 0.0 };
+        for c in d.changes.iter().filter(|c| !c.set.target.is_empty()) {
+            if !(c.time > start) { out.push(issue(Step::Connect, Level::Error, format!("{n}: a change at time {} is not after the start of the run ({start}).", c.time))); }
+        }
+        if !d.changes.is_empty() && d.readout == ReadOut::SteadyState {
+            out.push(issue(Step::Connect, Level::Warning, format!("{n}: values are read at steady state, where a change during the run makes no difference that can be timed.")));
+        }
         for g in &d.group_settings { if groups.contains(&g.value) { conds.extend(&g.conditions); } }
         for c in conds {
             if c.target.is_empty() { out.push(issue(Step::Connect, Level::Error, format!("{n}: a condition does not say which model quantity was different."))); }
@@ -139,6 +148,31 @@ fn put(v: &mut Vec<(String, Value)>, target: &str, value: Value) {
 
 /// The group name that gives the run-up's own unknowns their own parameters (not the run's).
 pub const PREEQ_GROUP: &str = "before the run";
+
+/// The group name of the unknowns of changes at time `t` during a run.
+pub fn change_group(t: f64) -> String { format!("at time {t}") }
+
+/// The experiment number of each data set with changes during its runs (data set index -> 1, 2, ...): its runs
+/// set the engine's experiment parameter to it, so only their period events fire.
+fn experiments(project: &Project) -> HashMap<usize, usize> {
+    let mut out = HashMap::new();
+    for (i, d) in project.enabled() {
+        if d.changes.iter().any(|c| !c.set.target.is_empty()) { let j = out.len() + 1; out.insert(i, j); }
+    }
+    out
+}
+
+/// Changes of data set `d` grouped by time, in time order: (time, [(target, value)]).
+fn timed_changes(d: &Dataset) -> Vec<(f64, Vec<(String, Value)>)> {
+    let mut times: Vec<f64> = vec![];
+    for c in d.changes.iter().filter(|c| !c.set.target.is_empty()) { if !times.iter().any(|t| t.to_bits() == c.time.to_bits()) { times.push(c.time); } }
+    times.sort_by(f64::total_cmp);
+    times.iter().map(|&t| {
+        let set = d.changes.iter().filter(|c| !c.set.target.is_empty() && c.time.to_bits() == t.to_bits())
+            .map(|c| (c.set.target.clone(), cond_value(&c.set, &d.name, Some(&change_group(t))))).collect();
+        (t, set)
+    }).collect()
+}
 
 fn cond_value(c: &CondSetting, dataset: &str, group: Option<&str>) -> Value {
     if c.unknown { Value::Par(cond_unknown_id(c, dataset, group)) } else { Value::Num(c.value) }
@@ -325,21 +359,34 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
     let mut dataset_runs: Vec<(usize, Vec<(Run, String, String)>)> = vec![];
     let mut exprs: Vec<String> = vec![];
 
+    // changes during runs: an experiment number per data set, and its period events (added to the model below)
+    let exps = experiments(project);
+    let mut later: Vec<(usize, f64, Vec<(String, Value)>)> = vec![];
     for (i, d) in project.enabled() {
         let tcol = d.time_column();
         if d.readout == ReadOut::EachTime && tcol.is_none() { return Err(format!("{}: no Time column", d.name)); }
+        let exp = exps.get(&i).copied();
+        if let Some(j) = exp {
+            for (t, set) in timed_changes(d) {
+                for (_, v) in &set { if let Value::Par(p) = v { if !used_unknowns.contains(p) { used_unknowns.push(p.clone()); } } }
+                later.push((j, t, set));
+            }
+        }
         let t0 = match d.start { StartChoice::StartAt(t) => Some(t), _ => None };
         let mut runs = vec![];
         // the run-up's own conditions (start "at rest under other conditions")
         let other: Vec<(String, Value)> = d.preeq_in_effect().iter().filter(|c| !c.target.is_empty()).map(|c| (c.target.clone(), cond_value(c, &d.name, Some(PREEQ_GROUP)))).collect();
         for (_, v) in &other { if let Value::Par(p) = v { if !used_unknowns.contains(p) { used_unknowns.push(p.clone()); } } }
-        for run in runs_of(d) {
+        for mut run in runs_of(d) {
             for (_, v) in run.overrides.iter().chain(&run.baseline) { if let Value::Par(p) = v { if !used_unknowns.contains(p) { used_unknowns.push(p.clone()); } } }
+            // a run with changes carries its experiment number; coming to rest never does (no change fires then)
+            let at_rest_own = conds.id(&run.overrides, None);
+            if let Some(j) = exp { put(&mut run.overrides, EXPERIMENT_PAR, Value::Num(j as f64)); }
             let cond = conds.id(&run.overrides, t0);
             let preeq = match d.start {
                 StartChoice::ModelInitial | StartChoice::StartAt(_) => String::new(),
                 StartChoice::AtRestBaseline => conds.id(&run.baseline, None),
-                StartChoice::AtRestOwn => cond.clone(),
+                StartChoice::AtRestOwn => if exp.is_some() { at_rest_own } else { cond.clone() },
                 StartChoice::AtRestOther => conds.id(&other, None),
             };
             runs.push((run, cond, preeq));
@@ -479,6 +526,8 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
         let estimate = s.range_ok() && (s.estimate || purpose == Purpose::Suggest);
         def.params.push(param_def(id, &s, estimate, s.start));
     }
+    // the changes during runs as model events, gated by experiment number (as PEtab v2 periods are)
+    if !later.is_empty() { def.sbml = add_period_events(&def.sbml, &later, &def.params)?; }
     def.conditions = conds.list.clone();
     def.start_times = conds.starts.clone();
     def.observables = observables;
@@ -506,7 +555,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
         let first = d.inputs().next();
         for (run, _, preeq) in rs {
             runs.push(RunInfo { dataset: *i, label: run.label.clone(), overrides: run.overrides.clone(), preeq: preeq.clone(),
-                                start_own: d.start == StartChoice::AtRestOwn,
+                                start_own: d.start == StartChoice::AtRestOwn && !exps.contains_key(i),
                                 input: first.map(|c| (c.name.clone(), c.sets.clone(), c.factor, run.dose.unwrap_or(0.0))), outputs: outputs.clone() });
         }
     }
@@ -538,8 +587,10 @@ fn param_def(id: &str, s: &crate::project::ParamSetting, estimate: bool, value: 
 fn curves_for(project: &Project, def: &ProblemDef, dataset_runs: &[(usize, Vec<(Run, String, String)>)], series: &[Series],
               conds: &mut Conditions) -> Result<Vec<Curves>, String> {
     let mut out = vec![];
+    let exps = experiments(project);
     for (i, runs) in dataset_runs {
         let d = &project.datasets[*i];
+        let exp = exps.get(i).copied();
         let mut targets: Vec<String> = vec![];
         for s in series.iter().filter(|s| s.dataset == *i) { if !targets.contains(&s.output) { targets.push(s.output.clone()); } }
         if targets.is_empty() || runs.is_empty() { continue; }
@@ -587,11 +638,14 @@ fn curves_for(project: &Project, def: &ProblemDef, dataset_runs: &[(usize, Vec<(
                             if t == &targets[0] {
                                 let mut ov = base.clone();
                                 put(&mut ov, &input.sets, Value::Num(x * input.factor));
+                                // with changes during the run: at rest without the experiment number, then the run with it
+                                if exp.is_some() && d.start == StartChoice::AtRestOwn { extra.push((format!("{id}_rest"), ov.clone())); }
+                                if let Some(j) = exp { put(&mut ov, EXPERIMENT_PAR, Value::Num(j as f64)); }
                                 extra.push((id.clone(), ov));
                             }
                             let preeq = match d.start {
                                 StartChoice::AtRestBaseline => pre_base.clone(),
-                                StartChoice::AtRestOwn => id.clone(),
+                                StartChoice::AtRestOwn => if exp.is_some() { format!("{id}_rest") } else { id.clone() },
                                 StartChoice::AtRestOther => pre_other.clone(),
                                 _ => String::new(),
                             };

@@ -390,7 +390,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             cols.push(col);
         }
         let readout = if *ss { ReadOut::SteadyState } else if let Some(t) = u.fixed_time { ReadOut::FixedTime(t) } else { ReadOut::EachTime };
-        let mut d = Dataset { name: dname.clone(), source: format!("PEtab {name}"), columns: cols, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![],
+        let mut d = Dataset { name: dname.clone(), source: format!("PEtab {name}"), columns: cols, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![], changes: vec![],
                               start: StartChoice::ModelInitial, readout, weight: 1.0 };
         // the conditions every member shares (an input's own value is in its column)
         let own = cond.get(c.as_str()).copied().unwrap_or(&empty);

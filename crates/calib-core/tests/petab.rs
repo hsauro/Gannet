@@ -280,3 +280,35 @@ fn one_scale_factor_per_group() {
     assert_eq!(c3.free.iter().filter(|f| f.id.starts_with("scale__")).count(), 2);
     assert!((s.nllh - s3.nllh).abs() < 1e-2, "{} vs {}", s.nllh, s3.nllh);
 }
+
+#[test]
+fn changes_during_a_run() {
+    use calib_core::{CondSetting, TimedChange};
+    let mut p = demo::example_dose_response().unwrap();
+    for q in &mut p.params { if ["kon", "Km", "koff"].contains(&q.id.as_str()) { q.estimate = true; } }
+    let k = p.datasets.iter().position(|d| d.name.starts_with("Time course")).unwrap();
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    let last = |p: &Project| {
+        let c = compile(p, &info).unwrap();
+        let curves = c.curves(k, &c.start_theta()).unwrap();
+        curves[0].2.last().unwrap()[1]
+    };
+    let before = last(&p);
+    // a washout: L becomes 0 at t = 4
+    p.datasets[k].changes = vec![TimedChange { time: 4.0, set: CondSetting::known("L", 0.0) }];
+    assert!(calib_core::check(&p, &Ok(info.clone())).iter().all(|i| i.level != calib_core::Level::Error));
+    let after = last(&p);
+    assert!(after < 0.5 * before, "the response falls after the washout: {before} -> {after}");
+    // the other data set (no changes) is unaffected
+    let c = compile(&p, &info).unwrap();
+    assert!(c.def.sbml.contains("__petab_experiment"));
+    // PEtab round trip: the same fit
+    let (q, notes) = round_trip(&p, "changes");
+    let (_, s1) = fit(&p);
+    let (_, s2) = fit(&q);
+    assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {} ({notes:?})", s1.nllh, s2.nllh);
+    // an unknown value of a change is a parameter of its own
+    p.datasets[k].changes[0].set = CondSetting::unknown("L");
+    p.sync_params(&info);
+    assert!(p.params.iter().any(|q| q.shown().contains("at time 4")), "{:?}", p.params.iter().map(|q| q.shown()).collect::<Vec<_>>());
+}

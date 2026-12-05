@@ -19,7 +19,7 @@ pub mod tables;
 pub mod uncertainty;
 
 pub use compile::{Axis, Compiled, FitStats, FreeParam, SeriesStats, Issue, Level, ParamKind, Quick, RunInfo, Step, Verdict, VerdictKind, check, compile, condition_summaries, suggest};
-pub use data::{Column, CondSetting, Dataset, GroupSetting, Measure, NoiseChoice, ReadOut, Role, StartChoice};
+pub use data::{Column, CondSetting, TimedChange, Dataset, GroupSetting, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 pub use job::{Effort, FitConfig, cores, default_threads, method_label, status_text, FitEvent, FitJob, FitSummary, Progress, Task};
 pub use model::ModelInfo;
 pub use project::{FitSettings, GlobalSearch, LocalMethod, ParamSetting, PriorKind, PriorSetting, Project, RunRecord};

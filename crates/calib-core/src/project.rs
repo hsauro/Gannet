@@ -303,7 +303,7 @@ impl Project {
     pub fn share_names(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = vec![];
         for d in &self.datasets {
-            for c in d.conditions.iter().chain(d.group_settings.iter().flat_map(|g| g.conditions.iter())).chain(d.preeq_in_effect()) {
+            for c in d.conditions.iter().chain(d.group_settings.iter().flat_map(|g| g.conditions.iter())).chain(d.preeq_in_effect()).chain(d.changes.iter().map(|c| &c.set)) {
                 if c.unknown && !c.shared.is_empty() && !out.iter().any(|o| o.0 == c.target && o.1 == c.shared) { out.push((c.target.clone(), c.shared.clone())); }
             }
         }
@@ -358,6 +358,10 @@ impl Project {
                 for c in g.conditions.iter().filter(|c| c.unknown && !c.target.is_empty()) {
                     add(unknown(cond_unknown_id(c, &d.name, Some(&g.value)), label(c, format!("{} in {} ({}), unknown", c.target, d.name, g.value)), &c.target));
                 }
+            }
+            for ch in d.changes.iter().filter(|c| c.set.unknown && !c.set.target.is_empty()) {
+                let g = crate::compile::change_group(ch.time);
+                add(unknown(cond_unknown_id(&ch.set, &d.name, Some(&g)), label(&ch.set, format!("{} in {} {g}, unknown", ch.set.target, d.name)), &ch.set.target));
             }
             let pre = crate::compile::PREEQ_GROUP;
             for c in d.preeq_in_effect().iter().filter(|c| c.unknown && !c.target.is_empty()) {
