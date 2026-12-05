@@ -58,11 +58,17 @@ impl App {
             ui.menu_button("File", |ui| {
                 if ui.button("New").clicked() { self.calib.set_project(Project::new()); self.path = None; ui.close(); }
                 if ui.button("Open...").clicked() { ui.close(); self.open(); }
-                if ui.button("Open example").clicked() {
-                    ui.close();
-                    match calib_core::demo::example_project() {
-                        Ok(p) => { self.calib.set_project(p); self.path = None; }
-                        Err(e) => self.message = Some(e),
+                let examples: [(&str, fn() -> Result<Project, String>); 2] = [
+                    ("Open example: time course", calib_core::demo::example_project),
+                    ("Open example: dose response", calib_core::demo::example_dose_response),
+                ];
+                for (label, make) in examples {
+                    if ui.button(label).clicked() {
+                        ui.close();
+                        match make() {
+                            Ok(p) => { self.calib.set_project(p); self.path = None; }
+                            Err(e) => self.message = Some(e),
+                        }
                     }
                 }
                 ui.separator();

@@ -34,3 +34,14 @@ parameter grid and its tools (Suggest, Set ranges, Use fitted as new start, ...)
 Quick/Thorough/Very thorough fits on worker threads, fit and residual plots,
 Fisher-based verdicts; projects saved as one `.calib` JSON file. File > Open
 example loads a complete project.
+
+M2 (levels 1 to 3): Input and Group columns (each distinct value is a run);
+conditions per data set ("same as the model", Change..., "unknown - estimate
+it") and per group; identical conditions merged so they share one simulation;
+"Before each run the system ... Values are read ..." (from the model's initial
+values, at rest with the inputs at 0, at rest under the run's conditions, or from
+a later start; at each time, at a fixed time, or at steady state); all
+measurement-error choices (from a column, estimated constant / proportional /
+combined, relative to the data with a weight multiplier, robust); each data set's
+share of the total error; dose-response plots on a log axis. File > Open example:
+dose response shows these.

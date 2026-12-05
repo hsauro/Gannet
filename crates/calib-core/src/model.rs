@@ -28,6 +28,19 @@ impl ModelInfo {
     }
 
     pub fn species_ids(&self) -> Vec<String> { self.species.iter().map(|s| s.0.clone()).collect() }
+    pub fn param_ids(&self) -> Vec<String> { self.params.iter().map(|s| s.0.clone()).collect() }
+    /// What an Input column or a condition can set: parameters, species (initial values) and compartments, with
+    /// a description for the drop-downs.
+    pub fn settable(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self.params.iter().map(|p| (p.0.clone(), format!("{} (parameter)", p.0))).collect();
+        v.extend(self.species.iter().map(|s| (s.0.clone(), format!("{}, starting amount", s.0))));
+        v.extend(self.compartments.iter().map(|c| (c.0.clone(), format!("{} (compartment size)", c.0))));
+        v
+    }
+    /// The model value of a parameter, species or compartment.
+    pub fn value_of(&self, id: &str) -> Option<f64> {
+        self.params.iter().chain(&self.species).chain(&self.compartments).find(|x| x.0 == id).map(|x| x.1)
+    }
     pub fn param_value(&self, id: &str) -> Option<f64> { self.params.iter().find(|p| p.0 == id).map(|p| p.1) }
 
     /// Species concentrations over [0, end] at `points` times: (times, one series per species).

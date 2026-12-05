@@ -16,6 +16,8 @@ struct FitResult {
     rev: u64,
     summary: FitSummary,
     verdicts: Result<Vec<Option<Verdict>>, String>,
+    /// Each data set's share of the total error, in percent.
+    shares: Vec<(usize, f64)>,
 }
 
 impl FitResult {
@@ -48,6 +50,9 @@ pub struct FitWorkspace {
 }
 
 impl FitWorkspace {
+    /// Each data set's share of the total error at the last fit (empty before one).
+    pub fn shares(&self) -> Vec<(usize, f64)> { self.result.as_ref().map_or(vec![], |r| r.shares.clone()) }
+
     fn running(&self) -> bool { self.job.as_ref().is_some_and(|j| j.0.is_running()) }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -60,7 +65,8 @@ impl FitWorkspace {
                 FitEvent::Improved { theta, .. } => self.live = Some((c.clone(), theta)),
                 FitEvent::Finished(s) => {
                     let verdicts = c.verdicts(&s.theta);
-                    self.result = Some(FitResult { compiled: c.clone(), rev: self.job_rev, summary: s, verdicts });
+                    let shares = c.error_share(&s.theta).unwrap_or_default();
+                    self.result = Some(FitResult { compiled: c.clone(), rev: self.job_rev, summary: s, verdicts, shares });
                     self.live = None;
                 }
                 FitEvent::Failed(m) => { self.message = Some(m); self.live = None; }
@@ -132,8 +138,15 @@ impl FitWorkspace {
         let k = r.compiled.free.len() as f64;
         let aic = 2.0 * k + 2.0 * s.nllh;
         ui.weak(format!("-log L {}   AIC {}   BIC {}   {} measurements   {:.1} s", num(s.nllh), num(aic), num(k * n.ln() + 2.0 * s.nllh), n, s.elapsed.as_secs_f64()));
-        let share = project.enabled().count() > 1;
-        if share { ui.weak("Error share per data set comes with level 1 checks in M2."); }
+        if r.shares.len() > 1 {
+            ui.add_space(4.0);
+            ui.weak("Share of the total error per data set:");
+            for (i, pct) in &r.shares {
+                let name = project.datasets.get(*i).map_or("?", |d| d.name.as_str());
+                let t = format!("  {name}: {pct:.0}%");
+                if *pct > 80.0 { ui.colored_label(ui.visuals().warn_fg_color, format!("{t} (dominates the fit)")); } else { ui.weak(t); }
+            }
+        }
         ui.add_space(8.0);
         ui.weak("Final objective of each start, best first");
         let h = (ui.clip_rect().bottom() - ui.cursor().top() - 8.0).clamp(90.0, 160.0);
@@ -191,9 +204,9 @@ impl FitWorkspace {
                     if pick(*score) {
                         p.estimate = true;
                         if !p.range_ok() && p.start > 0.0 { (p.lower, p.upper, p.log) = (p.start / 100.0, p.start * 100.0, true); }
-                        yes.push(format!("{id} ({})", if *score > 10.0 { "strong effect" } else { "clear effect" }));
+                        yes.push(format!("{} ({})", p.shown(), if *score > 10.0 { "strong effect" } else { "clear effect" }));
                     } else {
-                        no.push(id.clone());
+                        no.push(p.shown().to_string());
                     }
                 }
                 self.note = Some(match (yes.is_empty(), no.is_empty()) {
@@ -218,7 +231,8 @@ impl FitWorkspace {
                 for &i in &order {
                     let p = &mut project.params[i];
                     changed |= ui.add_enabled(!running, Checkbox::new(&mut p.estimate, "").hide_label()).changed();
-                    ui.label(&p.id);
+                    let full = p.shown().to_string();
+                    ui.allocate_ui(egui::vec2(150.0, 18.0), |ui| { ui.add(egui::Label::new(&full).truncate()).on_hover_text(&full); });
                     let speed = (p.start.abs() * 0.01).max(1e-6);
                     let range = p.range_ok().then(|| p.lower..=p.upper);
                     let mut dv = egui::DragValue::new(&mut p.start).speed(speed);
@@ -318,13 +332,13 @@ impl FitWorkspace {
             }
         });
         match plots::dataset_plots(&c, self.dataset, &theta) {
-            Ok((ps, rs)) => {
+            Ok((ps, rs, x)) => {
                 let h = ui.available_height();
-                plots::fit_plot(ui, "calib_fit_plot", (h * 0.64).max(160.0), &ps, "concentration");
+                plots::fit_plot(ui, "calib_fit_plot", (h * 0.64).max(160.0), &ps, &x, "concentration");
                 ui.add_space(6.0);
                 ui.strong("Residuals");
                 let h = ui.available_height();
-                plots::residual_plot(ui, "calib_residual_plot", h.max(100.0), &rs);
+                plots::residual_plot(ui, "calib_residual_plot", h.max(100.0), &rs, &x);
             }
             Err(e) => { ui.colored_label(ui.visuals().error_fg_color, format!("Simulation failed: {e}")); }
         }

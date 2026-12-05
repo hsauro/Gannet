@@ -57,31 +57,37 @@ impl Calibration {
 
     fn touch(&mut self) { self.rev += 1; }
 
-    /// Re-read the model when its text changed, and redo the checks when the project changed.
+    /// Re-read the model when its text changed; when the project changed, bring the parameter settings in line
+    /// (new model parameters, unknown condition values) and redo the checks.
     fn refresh(&mut self) {
         if self.info_for != self.project.model {
             self.info = ModelInfo::from_antimony(&self.project.model);
             self.info_for = self.project.model.clone();
             if let Ok(info) = &self.info {
-                let before = self.project.params.clone();
-                self.project.sync_params(info);
+                let species = info.species_ids();
                 for d in &mut self.project.datasets {
-                    let species = info.species_ids();
                     for c in d.columns.iter_mut().filter(|c| c.role == calib_core::Role::Measured && c.target.is_empty()) {
                         c.target = calib_core::data::match_species(&c.name, &species).unwrap_or_default();
                     }
                 }
-                if before != self.project.params { self.rev += 1; }
             }
             self.rev += 1;
         }
         if self.issues_rev != self.rev {
+            if let Ok(info) = &self.info {
+                let before = self.project.params.clone();
+                self.project.sync_params(info);
+                if before != self.project.params { self.rev += 1; }
+            }
             self.issues = calib_core::check(&self.project, &self.info);
             self.issues_rev = self.rev;
         }
     }
 
-    fn setup_ok(&self) -> bool { !self.issues.iter().any(|i| i.level == Level::Error && i.step != Step::Fit) }
+    fn setup_ok(&self) -> bool {
+        !self.issues.iter().any(|i| i.level == Level::Error && i.step != Step::Fit)
+            && !matches!(&self.compiled, Some((r, Err(_))) if *r == self.rev)
+    }
 
     /// The project compiled for the current revision. Recompiled only when no widget is being dragged, so a
     /// dragged start value does not recompile every frame (the last compiled problem serves meanwhile).
@@ -117,7 +123,9 @@ impl Calibration {
         match self.mode {
             Mode::Setup => {
                 let compiled = self.compiled(ui.ctx());
-                changed = self.setup.show(ui, &mut self.project, &self.info, &self.issues, compiled, editor);
+                let shares = self.fit.shares();
+                let cx = setup::SetupCtx { info: &self.info, issues: &self.issues, compiled, shares: &shares };
+                changed = self.setup.show(ui, &mut self.project, cx, editor);
             }
             Mode::Fit => {
                 let compiled = self.compiled(ui.ctx());

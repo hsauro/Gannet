@@ -14,8 +14,8 @@ pub mod job;
 pub mod model;
 pub mod project;
 
-pub use compile::{Compiled, FreeParam, Issue, Level, ParamKind, Step, Verdict, VerdictKind, check, compile, suggest};
-pub use data::{Column, Dataset, Role};
+pub use compile::{Axis, Compiled, FreeParam, Issue, Level, ParamKind, Step, Verdict, VerdictKind, check, compile, condition_summaries, suggest};
+pub use data::{Column, CondSetting, Dataset, GroupSetting, NoiseChoice, ReadOut, Role, StartChoice};
 pub use job::{Effort, FitEvent, FitJob, FitSummary, Progress};
 pub use model::ModelInfo;
 pub use project::{ParamSetting, Project};

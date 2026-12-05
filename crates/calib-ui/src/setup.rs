@@ -1,10 +1,11 @@
 //! Setup: a rail with three steps (Model, Data, Connect data to model), each with a status, and the selected
-//! step's screen. Level 0 and 1: no conditions yet; each data set is a run under the model's own conditions.
+//! step's screen. What the Connect step shows grows with the data: column lines always; conditions from two data
+//! sets on; input, group and start/read-out lines when the data have inputs or groups.
 
-use crate::plots::{self, PlotSeries};
+use crate::plots::{self, PlotSeries, XAxis};
 use crate::{Editor, level_color, num, series_color};
-use calib_core::data::match_species;
-use calib_core::{Compiled, Dataset, Issue, Level, ModelInfo, Project, Role, Step};
+use calib_core::data::{match_name, match_species};
+use calib_core::{Compiled, CondSetting, Dataset, GroupSetting, Issue, Level, ModelInfo, NoiseChoice, Project, ReadOut, Role, StartChoice, Step};
 use elegance::{Button, ButtonSize, Checkbox};
 use std::sync::Arc;
 
@@ -18,39 +19,51 @@ pub struct Setup {
     message: Option<String>,
     sim_end: f64,
     sim: Option<Result<Vec<(String, Vec<[f64; 2]>)>, String>>,
+    /// Data sets whose conditions list is open (Change...).
+    cond_open: Vec<usize>,
 }
 
 impl Default for Setup {
     fn default() -> Self {
         Setup { step: Step::Model, sel: 0, paste_open: false, paste_text: String::new(), paste_name: "Pasted data".into(), message: None,
-                sim_end: 10.0, sim: None }
+                sim_end: 10.0, sim: None, cond_open: vec![] }
     }
 }
 
 const STEPS: [(Step, &str); 3] = [(Step::Model, "1  Model"), (Step::Data, "2  Data"), (Step::Connect, "3  Connect data to model")];
 
+/// What Setup needs besides the project.
+pub struct SetupCtx<'a> {
+    pub info: &'a Result<ModelInfo, String>,
+    pub issues: &'a [Issue],
+    pub compiled: Option<Result<Arc<Compiled>, String>>,
+    /// Each data set's share of the total error at the last fit, in percent.
+    pub shares: &'a [(usize, f64)],
+}
+
 impl Setup {
     /// Returns true if the project changed.
-    pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &Result<ModelInfo, String>, issues: &[Issue],
-                compiled: Option<Result<Arc<Compiled>, String>>, editor: Editor) -> bool {
+    pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, cx: SetupCtx, editor: Editor) -> bool {
         if self.step == Step::Fit { self.step = Step::Model; }
         let not_started = [project.model.trim().is_empty(), project.datasets.is_empty(), project.datasets.is_empty()];
-        egui::Panel::left("calib_rail").resizable(false).default_size(250.0).show(ui, |ui| self.rail(ui, issues, not_started));
+        let compile_err = match &cx.compiled { Some(Err(e)) => Some(e.clone()), _ => None };
+        egui::Panel::left("calib_rail").resizable(false).default_size(250.0).show(ui, |ui| self.rail(ui, cx.issues, not_started, compile_err.as_deref()));
         let mut changed = false;
         egui::CentralPanel::default().show(ui, |ui| {
             changed = match self.step {
-                Step::Model => self.model(ui, project, info, editor),
-                Step::Data => self.data(ui, project, info),
-                _ => self.connect(ui, project, info, compiled),
+                Step::Model => self.model(ui, project, cx.info, editor),
+                Step::Data => self.data(ui, project, cx.info, cx.shares),
+                _ => self.connect(ui, project, cx.info, cx.compiled, cx.shares),
             };
         });
         changed
     }
 
-    fn rail(&mut self, ui: &mut egui::Ui, issues: &[Issue], not_started: [bool; 3]) {
+    fn rail(&mut self, ui: &mut egui::Ui, issues: &[Issue], not_started: [bool; 3], compile_err: Option<&str>) {
         ui.add_space(8.0);
         for (k, (step, label)) in STEPS.into_iter().enumerate() {
-            let worst = issues.iter().filter(|i| i.step == step).map(|i| i.level).max();
+            let mut worst = issues.iter().filter(|i| i.step == step).map(|i| i.level).max();
+            if step == Step::Connect && compile_err.is_some() { worst = Some(Level::Error); }
             let color = match worst {
                 _ if not_started[k] => ui.visuals().weak_text_color(),
                 Some(Level::Error) => ui.visuals().error_fg_color,
@@ -67,7 +80,8 @@ impl Setup {
         ui.separator();
         egui::ScrollArea::vertical().id_salt("calib_rail_issues").show(ui, |ui| {
             let mine: Vec<&Issue> = issues.iter().filter(|i| i.step == self.step).collect();
-            if mine.is_empty() { ui.weak("Nothing to fix here."); }
+            if let (Step::Connect, Some(e)) = (self.step, compile_err) { ui.colored_label(ui.visuals().error_fg_color, format!("The problem cannot be built: {e}")); }
+            else if mine.is_empty() { ui.weak("Nothing to fix here."); }
             for i in mine { ui.colored_label(level_color(ui, i.level), &i.text); ui.add_space(4.0); }
         });
     }
@@ -77,7 +91,7 @@ impl Setup {
     fn model(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &Result<ModelInfo, String>, editor: Editor) -> bool {
         let mut changed = false;
         egui::Panel::right("calib_model_side").resizable(true).default_size(420.0).min_size(300.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("calib_model_side_scroll").show(ui, |ui| self.model_side(ui, info));
+            egui::ScrollArea::vertical().id_salt("calib_model_side_scroll").show(ui, |ui| self.model_side(ui, project, info));
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -86,7 +100,7 @@ impl Setup {
                 if ui.add(Button::new("Open Antimony file...").size(ButtonSize::Small).outline()).clicked() {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Antimony", &["ant", "txt", "antimony"]).pick_file() {
                         match std::fs::read_to_string(&path) {
-                            Ok(t) => { project.model = t; changed = true; self.sim = None; }
+                            Ok(t) => { project.model = t; changed = true; }
                             Err(e) => self.message = Some(format!("{}: {e}", path.display())),
                         }
                     }
@@ -100,10 +114,10 @@ impl Setup {
         changed
     }
 
-    fn model_side(&mut self, ui: &mut egui::Ui, info: &Result<ModelInfo, String>) {
+    fn model_side(&mut self, ui: &mut egui::Ui, project: &Project, info: &Result<ModelInfo, String>) {
         let info = match info {
             Ok(i) => i,
-            Err(_) if self.sim_end > 0.0 && info.as_ref().err().is_some_and(|e| e == "The model is empty.") => {
+            Err(_) if project.model.trim().is_empty() => {
                 ui.label("Write the model in Antimony on the left, or open an Antimony file.");
                 ui.weak("Or use File > Open example to see a complete project.");
                 return;
@@ -147,9 +161,10 @@ impl Setup {
 
     // -------------------------------------------------------------- Data
 
-    fn data(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &Result<ModelInfo, String>) -> bool {
+    fn data(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &Result<ModelInfo, String>, shares: &[(usize, f64)]) -> bool {
         let mut changed = false;
         let species = info.as_ref().map(|i| i.species_ids()).unwrap_or_default();
+        let params = info.as_ref().map(|i| i.param_ids()).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.heading("Data");
             ui.add_space(12.0);
@@ -158,7 +173,7 @@ impl Setup {
                     let name = path.file_stem().map_or("Data".into(), |s| s.to_string_lossy().to_string());
                     let src = path.file_name().map_or(String::new(), |s| s.to_string_lossy().to_string());
                     match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| Dataset::parse(&t, &name, &src)) {
-                        Ok(mut d) => { d.guess_roles(&species); project.datasets.push(d); self.sel = project.datasets.len() - 1; changed = true; self.message = None; }
+                        Ok(mut d) => { d.guess_roles(&species, &params); project.datasets.push(d); self.sel = project.datasets.len() - 1; changed = true; self.message = None; }
                         Err(e) => self.message = Some(format!("{src}: {e}")),
                     }
                 }
@@ -166,21 +181,22 @@ impl Setup {
             if ui.add(Button::new("Paste...").size(ButtonSize::Small).outline()).clicked() { self.paste_open = true; }
         });
         if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); }
-        changed |= self.paste_window(ui, project, &species);
+        changed |= self.paste_window(ui, project, &species, &params);
         if project.datasets.is_empty() {
             ui.add_space(24.0);
             ui.label("Import a CSV or TSV file, or paste a table. The first row names the columns.");
             ui.weak("Columns named like model species are connected automatically; a column named time (or t) is the time.");
+            ui.weak("A column that sets an amount (a dose, an inhibitor) is an Input: each distinct value becomes a run.");
             return changed;
         }
         self.sel = self.sel.min(project.datasets.len() - 1);
-        if project.datasets.len() >= 2 { changed |= self.dataset_list(ui, project, "calib_data_list"); }
+        if project.datasets.len() >= 2 { changed |= self.dataset_list(ui, project, "calib_data_list", shares); }
         let d = &mut project.datasets[self.sel];
         let mut remove = false;
         egui::Panel::bottom("calib_data_preview").resizable(true).default_size(260.0).show(ui, |ui| {
-            let pts = calib_core::compile::preview_points(d);
+            let (label, pts) = calib_core::compile::preview_points(d);
             let series: Vec<PlotSeries> = pts.into_iter().map(|(n, p)| PlotSeries { sd: vec![None; p.len()], name: n, data: p, curve: vec![] }).collect();
-            plots::fit_plot(ui, "calib_data_plot", ui.available_height(), &series, "value");
+            plots::fit_plot(ui, "calib_data_plot", ui.available_height(), &series, &XAxis { label, log: false }, "value");
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -191,17 +207,18 @@ impl Setup {
             });
             if d.columns.iter().any(|c| c.guessed) { ui.weak("Roles were guessed from the column names. Check them in the second row."); }
             ui.add_space(4.0);
-            changed |= role_grid(ui, d, &species);
+            changed |= role_grid(ui, d, &species, &params);
         });
         if remove {
             project.datasets.remove(self.sel);
+            self.cond_open.clear();
             self.sel = self.sel.saturating_sub(1);
             changed = true;
         }
         changed
     }
 
-    fn paste_window(&mut self, ui: &mut egui::Ui, project: &mut Project, species: &[String]) -> bool {
+    fn paste_window(&mut self, ui: &mut egui::Ui, project: &mut Project, species: &[String], params: &[String]) -> bool {
         let mut changed = false;
         let mut open = self.paste_open;
         egui::Window::new("Paste data").open(&mut open).default_size([520.0, 360.0]).show(ui.ctx(), |ui| {
@@ -213,7 +230,7 @@ impl Setup {
             if ui.add(Button::new("Add data set")).clicked() {
                 match Dataset::parse(&self.paste_text, &self.paste_name, "pasted") {
                     Ok(mut d) => {
-                        d.guess_roles(species);
+                        d.guess_roles(species, params);
                         project.datasets.push(d);
                         self.sel = project.datasets.len() - 1;
                         (self.paste_open, self.paste_text, changed, self.message) = (false, String::new(), true, None);
@@ -226,19 +243,30 @@ impl Setup {
         changed
     }
 
-    /// The data set list (shown from two data sets on): tick to include, click to select.
-    fn dataset_list(&mut self, ui: &mut egui::Ui, project: &mut Project, id: &str) -> bool {
+    /// The data set list (shown from two data sets on): tick to include, click to select; what was different in
+    /// each, and its share of the total error after a fit.
+    fn dataset_list(&mut self, ui: &mut egui::Ui, project: &mut Project, id: &str, shares: &[(usize, f64)]) -> bool {
         let mut changed = false;
-        egui::Panel::left(id).resizable(true).default_size(200.0).show(ui, |ui| {
+        let summaries = calib_core::condition_summaries(project);
+        egui::Panel::left(id).resizable(true).default_size(230.0).show(ui, |ui| {
             ui.strong("Data sets");
             ui.add_space(4.0);
             for (i, d) in project.datasets.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     changed |= ui.add(Checkbox::new(&mut d.enabled, "").hide_label()).on_hover_text("Include in the fit").changed();
                     if ui.selectable_label(self.sel == i, &d.name).clicked() { self.sel = i; }
-                    ui.weak(format!("{}", d.n_values()));
+                    ui.weak(format!("{}", d.n_values())).on_hover_text("measured values");
                 });
-                ui.weak("  same conditions as the model");
+                ui.horizontal(|ui| {
+                    ui.add_space(28.0);
+                    ui.weak(&summaries[i]);
+                    if let Some((_, s)) = shares.iter().find(|s| s.0 == i) {
+                        let t = format!("{s:.0}% of the error");
+                        if *s > 80.0 && shares.len() > 1 { ui.colored_label(ui.visuals().warn_fg_color, t).on_hover_text("This data set dominates the fit."); }
+                        else { ui.weak(t); }
+                    }
+                });
+                ui.add_space(2.0);
             }
         });
         changed
@@ -246,16 +274,20 @@ impl Setup {
 
     // -------------------------------------------------------------- Connect
 
-    fn connect(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &Result<ModelInfo, String>, compiled: Option<Result<Arc<Compiled>, String>>) -> bool {
+    fn connect(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &Result<ModelInfo, String>, compiled: Option<Result<Arc<Compiled>, String>>,
+               shares: &[(usize, f64)]) -> bool {
         let mut changed = false;
         let species = info.as_ref().map(|i| i.species_ids()).unwrap_or_default();
+        let settable = info.as_ref().map(|i| i.settable()).unwrap_or_default();
         ui.heading("Connect data to model");
         if project.datasets.is_empty() { ui.label("Import data first (step 2)."); return false; }
         self.sel = self.sel.min(project.datasets.len() - 1);
-        if project.datasets.len() >= 2 { changed |= self.dataset_list(ui, project, "calib_connect_list"); }
+        let several = project.datasets.len() >= 2;
+        if several { changed |= self.dataset_list(ui, project, "calib_connect_list", shares); }
         let names: Vec<String> = project.datasets.iter().map(|d| d.name.clone()).collect();
+        let summary = calib_core::condition_summaries(project)[self.sel].clone();
         let sel = self.sel;
-        egui::Panel::right("calib_connect_preview").resizable(true).default_size(ui.available_width() * 0.5).show(ui, |ui| {
+        egui::Panel::right("calib_connect_preview").resizable(true).default_size(ui.available_width() * 0.45).show(ui, |ui| {
             ui.strong("The model at the start values, over the data");
             match compiled {
                 None => { ui.weak("Fix the red items in Setup to see the model over the data."); }
@@ -264,79 +296,218 @@ impl Setup {
                     let theta = c.start_theta();
                     for w in c.scale_warnings(&theta, &names) { ui.colored_label(ui.visuals().warn_fg_color, w); }
                     match plots::dataset_plots(&c, sel, &theta) {
-                        Ok((ps, _)) => plots::fit_plot(ui, "calib_connect_plot", ui.available_height(), &ps, "concentration"),
+                        Ok((ps, _, x)) => plots::fit_plot(ui, "calib_connect_plot", ui.available_height(), &ps, &x, "concentration"),
                         Err(e) => { ui.colored_label(ui.visuals().error_fg_color, format!("Simulation failed: {e}")); }
                     }
                 }
             }
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            let d = &mut project.datasets[sel];
-            ui.add_space(4.0);
-            ui.strong(&d.name);
-            if names.len() >= 2 { ui.weak("Conditions: same as the model."); }
-            ui.add_space(6.0);
-            let errs: Vec<(String, String)> = d.columns.iter().filter_map(|c| match &c.role { Role::Error { of } => Some((of.clone(), c.name.clone())), _ => None }).collect();
-            let mut any = false;
-            for (m, (k, c)) in d.columns.iter_mut().enumerate().filter(|(_, c)| c.role == Role::Measured).enumerate() {
-                any = true;
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label("Column");
-                        ui.colored_label(series_color(m, ui.visuals().dark_mode), egui::RichText::new(&c.name).strong());
-                        ui.label("is");
-                        let shown = if c.target.is_empty() { "(not connected)".to_string() } else { c.target.clone() };
-                        let missing = !c.target.is_empty() && !species.contains(&c.target);
-                        let text = if c.target.is_empty() || missing { egui::RichText::new(shown).color(ui.visuals().error_fg_color) } else { egui::RichText::new(shown) };
-                        egui::ComboBox::from_id_salt(("calib_target", sel, k)).selected_text(text).show_ui(ui, |ui| {
-                            let mut order = species.clone();
-                            // the closest names first
-                            order.sort_by_key(|s| (match_species(&c.name, std::slice::from_ref(s)).is_none(), s.to_ascii_lowercase()));
-                            for s in order { changed |= ui.selectable_value(&mut c.target, s.clone(), s).changed(); }
-                            changed |= ui.selectable_value(&mut c.target, String::new(), "(not connected)").changed();
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Errors:");
-                        let col = errs.iter().find(|(of, _)| *of == c.name).map(|(_, n)| n.clone());
-                        let label = match (&col, c.use_error_column) { (Some(n), true) => format!("from column {n}"), _ => "estimated by the program".into() };
-                        egui::ComboBox::from_id_salt(("calib_noise", sel, k)).selected_text(label).show_ui(ui, |ui| {
-                            if let Some(n) = &col {
-                                if ui.selectable_label(c.use_error_column, format!("from column {n}")).clicked() { c.use_error_column = true; changed = true; }
-                                if ui.selectable_label(!c.use_error_column, "estimated by the program").clicked() { c.use_error_column = false; changed = true; }
-                            } else {
-                                let _ = ui.selectable_label(true, "estimated by the program");
-                            }
-                        });
-                    });
-                });
+            egui::ScrollArea::vertical().id_salt("calib_connect_scroll").show(ui, |ui| {
+                let d = &mut project.datasets[sel];
                 ui.add_space(4.0);
-            }
-            if !any { ui.label("This data set has no Measured column. Set the roles in step 2."); }
+                ui.strong(&d.name);
+                ui.add_space(6.0);
+                // B. what was different: from two data sets on (one data set has nothing to contrast with)
+                if several || !d.conditions.is_empty() { changed |= self.conditions_line(ui, d, sel, &summary, &settable); }
+                changed |= inputs_and_groups(ui, d, sel, &settable);
+                // C. how runs start and when values are read
+                if d.needs_start_line() || d.time_column().is_none() { changed |= start_readout_line(ui, d, sel); }
+                ui.add_space(6.0);
+                // A and D. what each column measures, and its errors
+                changed |= measured_lines(ui, d, sel, &species);
+            });
         });
+        changed
+    }
+
+    fn conditions_line(&mut self, ui: &mut egui::Ui, d: &mut Dataset, sel: usize, summary: &str, settable: &[(String, String)]) -> bool {
+        let mut changed = false;
+        let open = self.cond_open.contains(&sel) || !d.conditions.is_empty();
+        ui.horizontal(|ui| {
+            ui.label("Conditions:");
+            ui.label(if d.conditions.is_empty() { "same as the model" } else { summary });
+            if !open && ui.add(Button::new("Change...").size(ButtonSize::Small).outline()).on_hover_text("Was anything different in this run?").clicked() {
+                self.cond_open.push(sel);
+            }
+        });
+        if open {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.weak("What was different from the model in this data set:");
+                changed |= cond_rows(ui, ("calib_cond", sel, String::new()), &mut d.conditions, settable);
+            });
+        }
+        ui.add_space(4.0);
         changed
     }
 }
 
+/// Editable rows "[quantity] was [value] [ ] unknown - estimate it [remove]", and an Add button.
+fn cond_rows(ui: &mut egui::Ui, salt: (&str, usize, String), conds: &mut Vec<CondSetting>, settable: &[(String, String)]) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for (k, c) in conds.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            let shown = settable.iter().find(|s| s.0 == c.target).map_or_else(|| if c.target.is_empty() { "(choose)".into() } else { c.target.clone() }, |s| s.1.clone());
+            egui::ComboBox::from_id_salt((salt.0, salt.1, salt.2.clone(), k)).selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                for (id, label) in settable { changed |= ui.selectable_value(&mut c.target, id.clone(), label).changed(); }
+            });
+            ui.label("was");
+            let speed = (c.value.abs() * 0.01).max(1e-3);
+            changed |= ui.add_enabled(!c.unknown, egui::DragValue::new(&mut c.value).speed(speed)).changed();
+            changed |= ui.add(Checkbox::new(&mut c.unknown, "unknown - estimate it")).changed();
+            if ui.add(Button::new("x").size(ButtonSize::Small).outline()).on_hover_text("Remove this condition").clicked() { remove = Some(k); }
+        });
+    }
+    if let Some(k) = remove { conds.remove(k); changed = true; }
+    if ui.add(Button::new("+ Add").size(ButtonSize::Small).outline()).clicked() {
+        conds.push(CondSetting { target: String::new(), value: 0.0, unknown: false });
+        changed = true;
+    }
+    changed
+}
+
+/// "Column EGF_ngml sets [EGF, starting amount] times [0.16]" for each Input column, and per-group conditions
+/// for a Group column.
+fn inputs_and_groups(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &[(String, String)]) -> bool {
+    let mut changed = false;
+    for (k, c) in d.columns.iter_mut().enumerate().filter(|(_, c)| c.role == Role::Input) {
+        ui.horizontal(|ui| {
+            ui.label("Column");
+            ui.strong(&c.name);
+            ui.label("sets");
+            let shown = settable.iter().find(|s| s.0 == c.sets).map_or_else(|| "(choose)".to_string(), |s| s.1.clone());
+            let text = if c.sets.is_empty() { egui::RichText::new(shown).color(ui.visuals().error_fg_color) } else { egui::RichText::new(shown) };
+            egui::ComboBox::from_id_salt(("calib_sets", sel, k)).selected_text(text).width(200.0).show_ui(ui, |ui| {
+                for (id, label) in settable { changed |= ui.selectable_value(&mut c.sets, id.clone(), label).changed(); }
+            });
+            ui.label("times");
+            changed |= ui.add(egui::DragValue::new(&mut c.factor).speed(0.01).range(1e-12..=1e12)).on_hover_text("Unit conversion from the lab's units to the model's").changed();
+        });
+    }
+    let groups = d.group_values();
+    if let Some(gname) = d.group_column().map(|g| g.name.clone()) {
+        ui.add_space(4.0);
+        ui.label(format!("Column {gname} separates runs: {}. What was different in each:", groups.join(", ")));
+        for g in &groups {
+            if !d.group_settings.iter().any(|s| &s.value == g) { d.group_settings.push(GroupSetting { value: g.clone(), conditions: vec![] }); }
+            let gs = d.group_settings.iter_mut().find(|s| &s.value == g).unwrap();
+            egui::CollapsingHeader::new(format!("{g}: {}", if gs.conditions.is_empty() { "same as the rest".to_string() } else { format!("{} setting(s)", gs.conditions.len()) }))
+                .id_salt(("calib_group", sel, g.clone())).show(ui, |ui| { changed |= cond_rows(ui, ("calib_gcond", sel, g.clone()), &mut gs.conditions, settable); });
+        }
+    }
+    changed
+}
+
+/// "Before each run, the system [is at rest, with the inputs at 0]. Values are read [at each time point]."
+fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize) -> bool {
+    let mut changed = false;
+    ui.add_space(4.0);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Before each run, the system");
+            let has_inputs = d.inputs().next().is_some();
+            egui::ComboBox::from_id_salt(("calib_start", sel)).selected_text(d.start.label()).show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut d.start, StartChoice::ModelInitial, StartChoice::ModelInitial.label()).changed();
+                if has_inputs { changed |= ui.selectable_value(&mut d.start, StartChoice::AtRestBaseline, StartChoice::AtRestBaseline.label()).changed(); }
+                changed |= ui.selectable_value(&mut d.start, StartChoice::AtRestOwn, StartChoice::AtRestOwn.label()).changed();
+                if ui.selectable_label(matches!(d.start, StartChoice::StartAt(_)), "starts at a time other than 0").clicked() {
+                    if !matches!(d.start, StartChoice::StartAt(_)) { d.start = StartChoice::StartAt(0.0); changed = true; }
+                }
+            });
+            if let StartChoice::StartAt(t) = &mut d.start { ui.label("t0 ="); changed |= ui.add(egui::DragValue::new(t).speed(0.1)).changed(); }
+            ui.label(". Values are read");
+            let has_time = d.time_column().is_some();
+            egui::ComboBox::from_id_salt(("calib_readout", sel)).selected_text(d.readout.label()).show_ui(ui, |ui| {
+                if has_time { changed |= ui.selectable_value(&mut d.readout, ReadOut::EachTime, ReadOut::EachTime.label()).changed(); }
+                if ui.selectable_label(matches!(d.readout, ReadOut::FixedTime(_)), "at a fixed time after the dose").clicked() {
+                    if !matches!(d.readout, ReadOut::FixedTime(_)) { d.readout = ReadOut::FixedTime(10.0); changed = true; }
+                }
+                changed |= ui.selectable_value(&mut d.readout, ReadOut::SteadyState, ReadOut::SteadyState.label()).changed();
+            });
+            if let ReadOut::FixedTime(t) = &mut d.readout { ui.label("T ="); changed |= ui.add(egui::DragValue::new(t).speed(0.1).range(0.0..=1e12)).changed(); }
+            ui.label(".");
+        });
+    });
+    changed
+}
+
+/// "Column S1 is [S1]" and "Errors: [choice]" for each Measured column.
+fn measured_lines(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, species: &[String]) -> bool {
+    let mut changed = false;
+    let errs: Vec<(String, String)> = d.columns.iter().filter_map(|c| match &c.role { Role::Error { of } => Some((of.clone(), c.name.clone())), _ => None }).collect();
+    let mut any = false;
+    let mut relative = false;
+    for (m, (k, c)) in d.columns.iter_mut().enumerate().filter(|(_, c)| c.role == Role::Measured).enumerate() {
+        any = true;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label("Column");
+                ui.colored_label(series_color(m, ui.visuals().dark_mode), egui::RichText::new(&c.name).strong());
+                ui.label("is");
+                let shown = if c.target.is_empty() { "(not connected)".to_string() } else { c.target.clone() };
+                let missing = c.target.is_empty() || !species.contains(&c.target);
+                let text = if missing { egui::RichText::new(shown).color(ui.visuals().error_fg_color) } else { egui::RichText::new(shown) };
+                egui::ComboBox::from_id_salt(("calib_target", sel, k)).selected_text(text).show_ui(ui, |ui| {
+                    let mut order = species.to_vec();
+                    // the closest names first
+                    order.sort_by_key(|s| (match_species(&c.name, std::slice::from_ref(s)).is_none(), s.to_ascii_lowercase()));
+                    for s in order { changed |= ui.selectable_value(&mut c.target, s.clone(), s).changed(); }
+                    changed |= ui.selectable_value(&mut c.target, String::new(), "(not connected)").changed();
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Errors:");
+                let col = errs.iter().find(|(of, _)| *of == c.name).map(|(_, n)| n.clone());
+                let now = c.noise_in_effect(col.is_some());
+                relative |= now.is_relative();
+                let label = |n: NoiseChoice| if n == NoiseChoice::FromColumn { format!("from column {}", col.clone().unwrap_or_default()) } else { n.label().to_string() };
+                egui::ComboBox::from_id_salt(("calib_noise", sel, k)).selected_text(label(now)).show_ui(ui, |ui| {
+                    for n in NoiseChoice::ALL {
+                        if n == NoiseChoice::FromColumn && col.is_none() { continue; }
+                        if ui.selectable_label(now == n, label(n)).clicked() { c.noise = n; c.use_error_column = true; changed = true; }
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
+    }
+    if relative {
+        ui.horizontal(|ui| {
+            ui.label("Weight multiplier for this data set's relative errors");
+            changed |= ui.add(egui::DragValue::new(&mut d.weight).speed(0.05).range(1e-6..=1e6)).changed();
+        });
+    }
+    if !any { ui.label("This data set has no Measured column. Set the roles in step 2."); }
+    changed
+}
+
 /// The data grid with a role chooser above every column. Returns true if a role changed.
-fn role_grid(ui: &mut egui::Ui, d: &mut Dataset, species: &[String]) -> bool {
+fn role_grid(ui: &mut egui::Ui, d: &mut Dataset, species: &[String], params: &[String]) -> bool {
     let mut changed = false;
     let names: Vec<String> = d.columns.iter().map(|c| c.name.clone()).collect();
     let numeric: Vec<bool> = d.columns.iter().map(|c| c.numeric).collect();
     let mut new_time = None;
+    let mut shape_changed = false;
     egui::ScrollArea::both().id_salt("calib_data_grid").auto_shrink([false, false]).show(ui, |ui| {
         egui::Grid::new("calib_role_grid").striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
             for n in &names { ui.strong(n); }
             ui.end_row();
             for (k, c) in d.columns.iter_mut().enumerate() {
-                if !c.numeric { ui.weak("text (ignored)"); continue; }
                 let before = c.role.clone();
                 let r = egui::ComboBox::from_id_salt(("calib_role", k)).selected_text(c.role.label()).width(120.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut c.role, Role::Time, "Time");
-                    ui.selectable_value(&mut c.role, Role::Measured, "Measured");
-                    for (j, o) in names.iter().enumerate() {
-                        if j != k && numeric[j] { ui.selectable_value(&mut c.role, Role::Error { of: o.clone() }, format!("Error of {o}")); }
+                    if c.numeric {
+                        ui.selectable_value(&mut c.role, Role::Time, "Time");
+                        ui.selectable_value(&mut c.role, Role::Input, "Input (sets an amount)");
+                    }
+                    ui.selectable_value(&mut c.role, Role::Group, "Group (separates runs)");
+                    if c.numeric {
+                        ui.selectable_value(&mut c.role, Role::Measured, "Measured");
+                        for (j, o) in names.iter().enumerate() {
+                            if j != k && numeric[j] { ui.selectable_value(&mut c.role, Role::Error { of: o.clone() }, format!("Error of {o}")); }
+                        }
                     }
                     ui.selectable_value(&mut c.role, Role::Ignore, "Ignore");
                 });
@@ -344,14 +515,17 @@ fn role_grid(ui: &mut egui::Ui, d: &mut Dataset, species: &[String]) -> bool {
                 if c.role != before {
                     (c.guessed, changed) = (false, true);
                     if c.role == Role::Measured && c.target.is_empty() { c.target = match_species(&c.name, species).unwrap_or_default(); }
+                    if c.role == Role::Input && c.sets.is_empty() { c.sets = match_name(&c.name, params).or_else(|| match_species(&c.name, species)).unwrap_or_default(); }
                     if c.role == Role::Time { new_time = Some(k); }
+                    shape_changed |= matches!(before, Role::Time | Role::Input) || matches!(c.role, Role::Time | Role::Input);
                 }
             }
             ui.end_row();
             let n = d.n_rows();
             for r in 0..n.min(500) {
                 for c in &d.columns {
-                    match c.values.get(r).copied().flatten() { Some(v) => ui.label(num(v)), None => ui.weak("") };
+                    if c.numeric { match c.values.get(r).copied().flatten() { Some(v) => ui.label(num(v)), None => ui.weak("") }; }
+                    else { ui.label(c.cell(r)); }
                 }
                 ui.end_row();
             }
@@ -362,5 +536,7 @@ fn role_grid(ui: &mut egui::Ui, d: &mut Dataset, species: &[String]) -> bool {
     if let Some(k) = new_time {
         for (j, c) in d.columns.iter_mut().enumerate() { if j != k && c.role == Role::Time { c.role = Role::Measured; } }
     }
+    // a Time or Input column came or went: the start and read-out that suit the data
+    if shape_changed { d.default_start_readout(); }
     changed
 }
