@@ -217,6 +217,34 @@ fn regroup(groups: &[Group], cond: &HashMap<&str, &Vec<(String, Value)>>, info: 
     out
 }
 
+/// A PEtab condition's values as condition settings of data set `dname` (`group`: whose unknowns they are), less
+/// `skip` (an input's quantity, held in its column). Estimated parameters become unknowns (shared when the same
+/// parameter is used by more than one condition); their settings are carried over.
+#[allow(clippy::too_many_arguments)]
+fn map_conds(ov: &[(String, Value)], cname: &str, dname: &str, group: Option<&str>, skip: Option<&str>, pdef: &HashMap<&str, &ParamDef>,
+             cond_uses: &HashMap<&str, usize>, carry: &mut Vec<(String, String)>, notes: &mut Vec<String>) -> Vec<CondSetting> {
+    let mut out = vec![];
+    for (target, v) in ov {
+        if Some(target.as_str()) == skip { continue; }
+        match v {
+            Value::Num(x) if x.is_nan() => {}
+            Value::Num(x) => out.push(CondSetting::known(target, *x)),
+            Value::Par(p) if pdef.get(p.as_str()).is_some_and(|q| q.estimate) => {
+                let mut u = CondSetting::unknown(target);
+                if cond_uses.get(p.as_str()).copied().unwrap_or(0) > 1 { u.shared = p.clone(); }
+                carry.push((cond_unknown_id(&u, dname, group), p.clone()));
+                out.push(u);
+            }
+            Value::Par(p) => match pdef.get(p.as_str()) {
+                Some(q) => out.push(CondSetting::known(target, q.nominal)),
+                None => notes.push(format!("Condition {cname}: {target} = {p} is not a known parameter; left out.")),
+            },
+            Value::Expr(e) => notes.push(format!("Condition {cname}: {target} = {e} is a formula, which the screens cannot hold; left out.")),
+        }
+    }
+    out
+}
+
 pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
     let mut notes: Vec<String> = vec![];
     let info = ModelInfo::from_antimony(&def.sbml).map_err(|e| format!("The PEtab model could not be read: {e}"))?;
@@ -246,6 +274,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         }
     }
     let units = regroup(&groups, &cond, &info);
+    let empty: Vec<(String, Value)> = vec![];
     let several_kinds = |c: &str, p: &str| groups.iter().filter(|g| g.0 .0 == c && g.0 .1 == p).count() > 1;
     let mut names: Vec<String> = vec![];
     for u in &units {
@@ -327,33 +356,18 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             cols.push(col);
         }
         let readout = if *ss { ReadOut::SteadyState } else if let Some(t) = u.fixed_time { ReadOut::FixedTime(t) } else { ReadOut::EachTime };
-        let mut d = Dataset { name: dname.clone(), source: format!("PEtab {name}"), columns: cols, enabled: true, conditions: vec![], group_settings: vec![],
+        let mut d = Dataset { name: dname.clone(), source: format!("PEtab {name}"), columns: cols, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![],
                               start: StartChoice::ModelInitial, readout, weight: 1.0 };
         // the conditions every member shares (an input's own value is in its column)
-        for (target, v) in cond.get(c.as_str()).map_or(&vec![], |v| *v) {
-            if Some(target.as_str()) == input { continue; }
-            match v {
-                Value::Num(x) if x.is_nan() => {}
-                Value::Num(x) => d.conditions.push(CondSetting::known(target, *x)),
-                Value::Par(p) if pdef.get(p.as_str()).is_some_and(|q| q.estimate) => {
-                    let mut u = CondSetting::unknown(target);
-                    if cond_uses.get(p.as_str()).copied().unwrap_or(0) > 1 { u.shared = p.clone(); }
-                    carry.push((cond_unknown_id(&u, &dname, None), p.clone()));
-                    d.conditions.push(u);
-                }
-                Value::Par(p) => match pdef.get(p.as_str()) {
-                    Some(q) => d.conditions.push(CondSetting::known(target, q.nominal)),
-                    None => notes.push(format!("Condition {c}: {target} = {p} is not a known parameter; left out.")),
-                },
-                Value::Expr(e) => notes.push(format!("Condition {c}: {target} = {e} is a formula, which the screens cannot hold; left out.")),
-            }
-        }
+        let own = cond.get(c.as_str()).copied().unwrap_or(&empty);
+        d.conditions = map_conds(own, c, &dname, None, input, &pdef, &cond_uses, &mut carry, &mut notes);
         if !pre.is_empty() {
-            d.start = StartChoice::AtRestOwn;
-            if u.baseline_preeq { d.start = StartChoice::AtRestBaseline; }
-            else if pre != c {
-                notes.push(format!("{dname}: it starts at rest under condition {pre}, which the screens cannot express; it starts at rest under its own conditions instead."));
-            }
+            d.start = if u.baseline_preeq { StartChoice::AtRestBaseline } else if pre == c { StartChoice::AtRestOwn } else {
+                // at rest under another condition: its values, as differences from the model
+                let p_ov = cond.get(pre.as_str()).copied().unwrap_or(&empty);
+                d.preeq_conditions = map_conds(p_ov, pre, &dname, Some(crate::compile::PREEQ_GROUP), None, &pdef, &cond_uses, &mut carry, &mut notes);
+                StartChoice::AtRestOther
+            };
         }
         if let Some((_, t0)) = def.start_times.iter().find(|s| &s.0 == c) { if d.start == StartChoice::ModelInitial { d.start = StartChoice::StartAt(*t0); } }
         project.datasets.push(d);

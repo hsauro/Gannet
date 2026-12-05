@@ -67,7 +67,7 @@ pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> 
             out.push(issue(Step::Connect, Level::Note, format!("{n}: with two inputs no model curve is drawn against the dose; the fit is not affected.")));
         }
         let groups = d.group_values();
-        let mut conds: Vec<&CondSetting> = d.conditions.iter().collect();
+        let mut conds: Vec<&CondSetting> = d.conditions.iter().chain(d.preeq_in_effect()).collect();
         for g in &d.group_settings { if groups.contains(&g.value) { conds.extend(&g.conditions); } }
         for c in conds {
             if c.target.is_empty() { out.push(issue(Step::Connect, Level::Error, format!("{n}: a condition does not say which model quantity was different."))); }
@@ -136,6 +136,9 @@ struct Run {
 fn put(v: &mut Vec<(String, Value)>, target: &str, value: Value) {
     match v.iter_mut().find(|x| x.0 == target) { Some(x) => x.1 = value, None => v.push((target.to_string(), value)) }
 }
+
+/// The group name that gives the run-up's own unknowns their own parameters (not the run's).
+pub const PREEQ_GROUP: &str = "before the run";
 
 fn cond_value(c: &CondSetting, dataset: &str, group: Option<&str>) -> Value {
     if c.unknown { Value::Par(cond_unknown_id(c, dataset, group)) } else { Value::Num(c.value) }
@@ -327,6 +330,9 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
         if d.readout == ReadOut::EachTime && tcol.is_none() { return Err(format!("{}: no Time column", d.name)); }
         let t0 = match d.start { StartChoice::StartAt(t) => Some(t), _ => None };
         let mut runs = vec![];
+        // the run-up's own conditions (start "at rest under other conditions")
+        let other: Vec<(String, Value)> = d.preeq_in_effect().iter().filter(|c| !c.target.is_empty()).map(|c| (c.target.clone(), cond_value(c, &d.name, Some(PREEQ_GROUP)))).collect();
+        for (_, v) in &other { if let Value::Par(p) = v { if !used_unknowns.contains(p) { used_unknowns.push(p.clone()); } } }
         for run in runs_of(d) {
             for (_, v) in run.overrides.iter().chain(&run.baseline) { if let Value::Par(p) = v { if !used_unknowns.contains(p) { used_unknowns.push(p.clone()); } } }
             let cond = conds.id(&run.overrides, t0);
@@ -334,6 +340,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
                 StartChoice::ModelInitial | StartChoice::StartAt(_) => String::new(),
                 StartChoice::AtRestBaseline => conds.id(&run.baseline, None),
                 StartChoice::AtRestOwn => cond.clone(),
+                StartChoice::AtRestOther => conds.id(&other, None),
             };
             runs.push((run, cond, preeq));
         }
@@ -555,6 +562,8 @@ fn curves_for(project: &Project, def: &ProblemDef, dataset_runs: &[(usize, Vec<(
                     let mut baseline = base.clone();
                     put(&mut baseline, &input.sets, Value::Num(0.0));
                     let pre_base = conds.id(&baseline, None);
+                    let other: Vec<(String, Value)> = d.preeq_in_effect().iter().filter(|c| !c.target.is_empty()).map(|c| (c.target.clone(), cond_value(c, &d.name, Some(PREEQ_GROUP)))).collect();
+                    let pre_other = if d.start == StartChoice::AtRestOther { conds.id(&other, None) } else { String::new() };
                     for t in &targets {
                         for (k, &x) in xs.iter().enumerate() {
                             let id = format!("__dose{i}_{gk}_{k}");
@@ -563,7 +572,12 @@ fn curves_for(project: &Project, def: &ProblemDef, dataset_runs: &[(usize, Vec<(
                                 put(&mut ov, &input.sets, Value::Num(x * input.factor));
                                 extra.push((id.clone(), ov));
                             }
-                            let preeq = match d.start { StartChoice::AtRestBaseline => pre_base.clone(), StartChoice::AtRestOwn => id.clone(), _ => String::new() };
+                            let preeq = match d.start {
+                                StartChoice::AtRestBaseline => pre_base.clone(),
+                                StartChoice::AtRestOwn => id.clone(),
+                                StartChoice::AtRestOther => pre_other.clone(),
+                                _ => String::new(),
+                            };
                             points.push(PredPoint { condition: id, preeq, output: t.clone(), time });
                         }
                         items.push(CurveItem { target: t.clone(), run: g.clone().unwrap_or_default(), xs: xs.clone() });

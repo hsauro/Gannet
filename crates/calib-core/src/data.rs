@@ -135,6 +135,9 @@ pub enum StartChoice {
     AtRestOwn,
     /// From the model's initial values, at a time other than 0.
     StartAt(f64),
+    /// At rest under other conditions (the data set's `preeq_conditions`, differences from the model), then the
+    /// run's own values are applied: for example serum-starved, then stimulated.
+    AtRestOther,
 }
 
 impl StartChoice {
@@ -144,6 +147,7 @@ impl StartChoice {
             StartChoice::AtRestBaseline => "is at rest, with the inputs at 0".into(),
             StartChoice::AtRestOwn => "is at rest under this run's conditions".into(),
             StartChoice::StartAt(t) => format!("starts at time {t}"),
+            StartChoice::AtRestOther => "is at rest under other conditions (below)".into(),
         }
     }
 }
@@ -264,6 +268,9 @@ pub struct Dataset {
     pub group_settings: Vec<GroupSetting>,
     #[serde(default)]
     pub start: StartChoice,
+    /// With `StartChoice::AtRestOther`: what differs from the model while the system comes to rest.
+    #[serde(default)]
+    pub preeq_conditions: Vec<CondSetting>,
     #[serde(default)]
     pub readout: ReadOut,
     /// Weight multiplier for errors relative to the data (COPASI style).
@@ -272,6 +279,8 @@ pub struct Dataset {
 }
 
 impl Dataset {
+    /// The pre-equilibration conditions in effect (only with `StartChoice::AtRestOther`).
+    pub fn preeq_in_effect(&self) -> &[CondSetting] { if self.start == StartChoice::AtRestOther { &self.preeq_conditions } else { &[] } }
     pub fn n_rows(&self) -> usize { self.columns.first().map_or(0, |c| c.values.len()) }
     pub fn time_column(&self) -> Option<&Column> { self.columns.iter().find(|c| c.role == Role::Time) }
     pub fn inputs(&self) -> impl Iterator<Item = &Column> { self.columns.iter().filter(|c| c.role == Role::Input) }
@@ -294,7 +303,9 @@ impl Dataset {
         self.group_settings.iter().find(|s| s.value == g).map_or(&[], |s| s.conditions.as_slice())
     }
     /// The data set has inputs or groups, or is not read along a time course: the start and read-out line applies.
-    pub fn needs_start_line(&self) -> bool { self.inputs().next().is_some() || self.group_column().is_some() || self.readout != ReadOut::EachTime }
+    pub fn needs_start_line(&self) -> bool {
+        self.inputs().next().is_some() || self.group_column().is_some() || self.readout != ReadOut::EachTime || !self.conditions.is_empty()
+    }
 
     /// Parse CSV, TSV or semicolon-separated text with a header row.
     pub fn parse(text: &str, name: &str, source: &str) -> Result<Dataset, String> {
@@ -321,7 +332,7 @@ impl Dataset {
             Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false,
                      measure: Measure::Is, expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false }
         }).collect();
-        Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![],
+        Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![],
                      start: StartChoice::ModelInitial, readout: ReadOut::EachTime, weight: 1.0 })
     }
 

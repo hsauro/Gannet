@@ -192,3 +192,33 @@ fn dose_response_at_a_fixed_time_round_trip() {
     let (_, s2) = fit(&q);
     assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {}", s1.nllh, s2.nllh);
 }
+
+#[test]
+fn at_rest_under_other_conditions_round_trip() {
+    use calib_core::{CondSetting, StartChoice};
+    // the time course at L = 10, after coming to rest at L = 1 (pre-stimulated), instead of from the model's values
+    let mut p = demo::example_dose_response().unwrap();
+    for q in &mut p.params { if ["kon", "Km", "koff"].contains(&q.id.as_str()) { q.estimate = true; } }
+    let k = p.datasets.iter().position(|d| d.name.starts_with("Time course")).unwrap();
+    p.datasets[k].start = StartChoice::AtRestOther;
+    p.datasets[k].preeq_conditions = vec![CondSetting::known("L", 1.0)];
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    let c = compile(&p, &info).unwrap();
+    let tc: Vec<_> = c.def.measurements.iter().filter(|m| m.time.is_finite()).collect();
+    assert!(tc.iter().all(|m| !m.preeq_condition.is_empty() && m.preeq_condition != m.condition));
+    // the run-up starts higher than from the model's initial values: the first point is above the model start
+    let (q, notes) = round_trip(&p, "preeq");
+    assert!(notes.is_empty(), "{notes:?}");
+    let d = q.datasets.iter().find(|d| d.start == StartChoice::AtRestOther).expect("the run-up comes back");
+    assert_eq!(d.preeq_conditions.iter().map(|c| (c.target.as_str(), c.value)).collect::<Vec<_>>(), vec![("L", 1.0)]);
+    let (_, s1) = fit(&p);
+    let (_, s2) = fit(&q);
+    assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {}", s1.nllh, s2.nllh);
+    // an unknown in the run-up is a parameter of its own, not the run's
+    p.datasets[k].preeq_conditions = vec![CondSetting::unknown("L")];
+    p.datasets[k].conditions = vec![CondSetting::unknown("L")];
+    p.sync_params(&info);
+    let labels: Vec<&str> = p.params.iter().filter(|q| q.generated()).map(|q| q.shown()).collect();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("before the run")), "{labels:?}");
+}

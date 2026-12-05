@@ -318,7 +318,7 @@ impl Setup {
                 if several || !d.conditions.is_empty() { changed |= self.conditions_line(ui, d, sel, &summary, &settable, &shares); }
                 changed |= inputs_and_groups(ui, d, sel, &settable, &shares);
                 // C. how runs start and when values are read
-                if d.needs_start_line() || d.time_column().is_none() { changed |= start_readout_line(ui, d, sel); }
+                if d.needs_start_line() || d.time_column().is_none() || d.start == StartChoice::AtRestOther { changed |= start_readout_line(ui, d, sel, &settable, &shares); }
                 ui.add_space(6.0);
                 // A and D. what each column measures, and its errors
                 changed |= measured_lines(ui, d, sel, &species, several_sets);
@@ -420,7 +420,7 @@ fn inputs_and_groups(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &
 }
 
 /// "Before each run, the system [is at rest, with the inputs at 0]. Values are read [at each time point]."
-fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize) -> bool {
+fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &[(String, String)], shares: &[(String, String)]) -> bool {
     let mut changed = false;
     ui.add_space(4.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -432,12 +432,18 @@ fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize) -> bool {
                 changed |= ui.selectable_value(&mut d.start, StartChoice::ModelInitial, StartChoice::ModelInitial.label()).changed();
                 if has_inputs { changed |= ui.selectable_value(&mut d.start, StartChoice::AtRestBaseline, StartChoice::AtRestBaseline.label()).changed(); }
                 changed |= ui.selectable_value(&mut d.start, StartChoice::AtRestOwn, StartChoice::AtRestOwn.label()).changed();
+                if ui.selectable_label(d.start == StartChoice::AtRestOther, "is at rest under other conditions (for example serum-starved)").clicked() && d.start != StartChoice::AtRestOther {
+                    d.start = StartChoice::AtRestOther;
+                    if d.preeq_conditions.is_empty() { d.preeq_conditions.push(CondSetting::known("", 0.0)); }
+                    changed = true;
+                }
                 if ui.selectable_label(matches!(d.start, StartChoice::StartAt(_)), "starts at a time other than 0").clicked() {
                     if !matches!(d.start, StartChoice::StartAt(_)) { d.start = StartChoice::StartAt(0.0); changed = true; }
                 }
             });
             if let StartChoice::StartAt(t) = &mut d.start { ui.label("t0 ="); changed |= ui.add(egui::DragValue::new(t).speed(0.1)).changed(); }
-            ui.label(". Values are read");
+            ui.label(".");
+            ui.label("Values are read");
             let has_time = d.time_column().is_some();
             egui::ComboBox::from_id_salt(("calib_readout", sel)).selected_text(d.readout.label()).show_ui(ui, |ui| {
                 if has_time { changed |= ui.selectable_value(&mut d.readout, ReadOut::EachTime, ReadOut::EachTime.label()).changed(); }
@@ -449,6 +455,12 @@ fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize) -> bool {
             if let ReadOut::FixedTime(t) = &mut d.readout { ui.label("T ="); changed |= ui.add(egui::DragValue::new(t).speed(0.1).range(0.0..=1e12)).changed(); }
             ui.label(".");
         });
+        // the run-up's own conditions: what differs from the model while the system comes to rest
+        if d.start == StartChoice::AtRestOther {
+            ui.add_space(4.0);
+            ui.weak("While coming to rest, different from the model (the run's own conditions apply after):");
+            changed |= cond_rows(ui, ("calib_preeq", sel, String::new()), &mut d.preeq_conditions, settable, shares);
+        }
     });
     changed
 }

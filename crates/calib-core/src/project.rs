@@ -298,7 +298,7 @@ impl Project {
     pub fn share_names(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = vec![];
         for d in &self.datasets {
-            for c in d.conditions.iter().chain(d.group_settings.iter().flat_map(|g| g.conditions.iter())) {
+            for c in d.conditions.iter().chain(d.group_settings.iter().flat_map(|g| g.conditions.iter())).chain(d.preeq_in_effect()) {
                 if c.unknown && !c.shared.is_empty() && !out.iter().any(|o| o.0 == c.target && o.1 == c.shared) { out.push((c.target.clone(), c.shared.clone())); }
             }
         }
@@ -353,6 +353,10 @@ impl Project {
                 for c in g.conditions.iter().filter(|c| c.unknown && !c.target.is_empty()) {
                     add(unknown(cond_unknown_id(c, &d.name, Some(&g.value)), label(c, format!("{} in {} ({}), unknown", c.target, d.name, g.value)), &c.target));
                 }
+            }
+            let pre = crate::compile::PREEQ_GROUP;
+            for c in d.preeq_in_effect().iter().filter(|c| c.unknown && !c.target.is_empty()) {
+                add(unknown(cond_unknown_id(c, &d.name, Some(pre)), label(c, format!("{} in {} {pre}, unknown", c.target, d.name)), &c.target));
             }
             for c in d.measured() {
                 if !matches!(c.measure, Measure::Scaled | Measure::ScaledWithBackground) { continue; }
