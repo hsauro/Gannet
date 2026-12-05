@@ -136,6 +136,87 @@ fn map_observable(id: &str, formula: &str, op: &[Value], species: &[String], not
     ObsMap { measure: Measure::Expression, expr: e, ..plain }
 }
 
+/// A data set to build from one or more PEtab groups: the groups (index, value of the varied quantity), the quantity
+/// that varies between them (an Input column), a single read-out time shared by every measurement, and whether
+/// they are pre-equilibrated in the baseline (the input at 0, all else the same).
+struct Unit { members: Vec<(usize, Option<f64>)>, input: Option<String>, fixed_time: Option<f64>, baseline_preeq: bool }
+
+type Group<'a> = ((String, String, bool), Vec<&'a Measurement>);
+
+/// Groups that differ only in the number one quantity is set to become one data set with that quantity as an
+/// Input column (a dose response, or time courses at several doses); every other group stays a data set of its
+/// own. "Only" means the same pre-equilibration (none, its own condition, or a baseline at 0), the same read-out
+/// kind, the same observables with the same parameters, and every other condition value equal (an absent value
+/// is the model's own).
+fn regroup(groups: &[Group], cond: &HashMap<&str, &Vec<(String, Value)>>, info: &ModelInfo) -> Vec<Unit> {
+    let empty: Vec<(String, Value)> = vec![];
+    let ov = |g: usize| -> &Vec<(String, Value)> { cond.get(groups[g].0 .0.as_str()).copied().unwrap_or(&empty) };
+    // the value a group sets `t` to: a number, the model's value when it sets nothing, None when not a number
+    let value = |g: usize, t: &str| -> Option<f64> {
+        match ov(g).iter().find(|x| x.0 == t) {
+            Some((_, Value::Num(x))) if x.is_finite() => Some(*x),
+            Some(_) => None,
+            None => info.value_of(t),
+        }
+    };
+    let text = |v: &Value| match v { Value::Num(x) => format!("{x}"), Value::Par(p) => format!("@{p}"), Value::Expr(e) => format!("={e}") };
+    // what must match within a series, apart from the value of `t`
+    let sig = |g: usize, t: &str| -> String {
+        let ((c, pre, ss), ms) = &groups[g];
+        let mut others: Vec<String> = ov(g).iter().filter(|x| x.0 != t).map(|x| format!("{}={}", x.0, text(&x.1))).collect();
+        others.sort();
+        let pre_kind = if pre.is_empty() { "none".to_string() } else if pre == c { "own".to_string() } else {
+            // a baseline: the pre-equilibration condition is this one with t at 0
+            let p_ov = cond.get(pre.as_str()).copied().unwrap_or(&empty);
+            let mut p_others: Vec<String> = p_ov.iter().filter(|x| x.0 != t).map(|x| format!("{}={}", x.0, text(&x.1))).collect();
+            p_others.sort();
+            let at0 = match p_ov.iter().find(|x| x.0 == t) { Some((_, Value::Num(x))) => *x == 0.0, Some(_) => false, None => info.value_of(t) == Some(0.0) };
+            if at0 && p_others == others { "baseline".to_string() } else { format!("other:{pre}") }
+        };
+        let mut obs: Vec<String> = vec![];
+        for m in ms {
+            let np: Vec<String> = m.noise_parameters.iter().filter(|v| !matches!(v, Value::Num(_))).map(text).collect();
+            let k = format!("{}[{}][{}]", m.observable, m.observable_parameters.iter().map(text).collect::<Vec<_>>().join(";"), np.join(";"));
+            if !obs.contains(&k) { obs.push(k); }
+        }
+        obs.sort();
+        format!("{pre_kind}|{ss}|{}|{}", obs.join(","), others.join(","))
+    };
+    // quantities set to a number somewhere: the candidates for an Input column
+    let mut targets: Vec<String> = vec![];
+    for g in 0..groups.len() { for (t, v) in ov(g) { if matches!(v, Value::Num(_)) && !targets.contains(t) { targets.push(t.clone()); } } }
+    let mut done = vec![false; groups.len()];
+    let mut out = vec![];
+    for g in 0..groups.len() {
+        if done[g] { continue; }
+        let mut best: Option<(String, Vec<usize>)> = None;
+        for t in &targets {
+            let Some(_) = value(g, t) else { continue };
+            let s = sig(g, t);
+            let members: Vec<usize> = (g..groups.len()).filter(|&h| !done[h] && value(h, t).is_some() && sig(h, t) == s).collect();
+            let mut vals: Vec<u64> = members.iter().map(|&h| value(h, t).unwrap().to_bits()).collect();
+            vals.sort();
+            vals.dedup();
+            // a series needs two values at least, and one group per value
+            if vals.len() >= 2 && vals.len() == members.len() && best.as_ref().is_none_or(|b| members.len() > b.1.len()) { best = Some((t.clone(), members)); }
+        }
+        match best {
+            Some((t, members)) => {
+                for &h in &members { done[h] = true; }
+                let times: Vec<f64> = members.iter().flat_map(|&h| groups[h].1.iter().map(|m| m.time)).collect();
+                let fixed_time = (!groups[g].0 .2 && times.iter().all(|x| x.to_bits() == times[0].to_bits()) && times[0] > 0.0).then(|| times[0]);
+                let baseline_preeq = sig(g, &t).starts_with("baseline|");
+                out.push(Unit { members: members.iter().map(|&h| (h, value(h, &t))).collect(), input: Some(t), fixed_time, baseline_preeq });
+            }
+            None => {
+                done[g] = true;
+                out.push(Unit { members: vec![(g, None)], input: None, fixed_time: None, baseline_preeq: false });
+            }
+        }
+    }
+    out
+}
+
 pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
     let mut notes: Vec<String> = vec![];
     let info = ModelInfo::from_antimony(&def.sbml).map_err(|e| format!("The PEtab model could not be read: {e}"))?;
@@ -149,13 +230,12 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
     // estimated error parameters: (data set index, column, measured quantity, PEtab parameter)
     let mut err_ids: Vec<(usize, String, String, String)> = vec![];
 
-    // one data set per (simulation condition, pre-equilibration, read along time or at steady state)
+    // one group per (simulation condition, pre-equilibration, read along time or at steady state)
     let mut groups: Vec<((String, String, bool), Vec<&Measurement>)> = vec![];
     for m in &def.measurements {
         let key = (m.condition.clone(), m.preeq_condition.clone(), m.time.is_infinite());
         match groups.iter_mut().find(|g| g.0 == key) { Some(g) => g.1.push(m), None => groups.push((key, vec![m])) }
     }
-    let several_kinds = |c: &str, p: &str| groups.iter().filter(|g| g.0 .0 == c && g.0 .1 == p).count() > 1;
     // an estimated parameter that is the value of a condition in more than one data set: one shared unknown, named
     // after the PEtab parameter (one unknown per data set would change the problem)
     let mut cond_uses: HashMap<&str, usize> = HashMap::new();
@@ -165,31 +245,53 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             if let Value::Par(p) = v { *cond_uses.entry(p.as_str()).or_default() += 1; }
         }
     }
-    for ((c, pre, ss), ms) in &groups {
-        let mut dname = if pre.is_empty() { c.clone() } else { format!("{c} after {pre}") };
-        if *ss && several_kinds(c, pre) { dname += ", steady state"; }
-        // observables in order of appearance; one row per (time, replicate)
+    let units = regroup(&groups, &cond, &info);
+    let several_kinds = |c: &str, p: &str| groups.iter().filter(|g| g.0 .0 == c && g.0 .1 == p).count() > 1;
+    let mut names: Vec<String> = vec![];
+    for u in &units {
+        let ((c, pre, ss), _) = &groups[u.members[0].0];
+        let input = u.input.as_deref();
+        // the data set's name: the condition, or for a series the varied quantity
+        let mut dname = match input {
+            Some(t) if *ss => format!("{t} dose response, steady state"),
+            Some(t) if u.fixed_time.is_some() => format!("{t} dose response"),
+            Some(t) => format!("time courses by {t}"),
+            None => { let mut n = if pre.is_empty() { c.clone() } else { format!("{c} after {pre}") }; if *ss && several_kinds(c, pre) { n += ", steady state"; } n }
+        };
+        while names.contains(&dname) { dname += " (2)"; }
+        names.push(dname.clone());
+        // every member's measurements, with its input value
+        let ms: Vec<(Option<f64>, &Measurement)> = u.members.iter().flat_map(|(g, dose)| groups[*g].1.iter().map(move |m| (*dose, *m))).collect();
+        // observables in order of appearance; one row per (input value, time, replicate)
         let mut obs: Vec<&str> = vec![];
-        for m in ms { if !obs.contains(&m.observable.as_str()) { obs.push(&m.observable); } }
-        let mut rows: Vec<(f64, HashMap<&str, (f64, Option<f64>)>)> = vec![];
-        for m in ms {
+        for (_, m) in &ms { if !obs.contains(&m.observable.as_str()) { obs.push(&m.observable); } }
+        let mut rows: Vec<(Option<f64>, f64, HashMap<&str, (f64, Option<f64>)>)> = vec![];
+        for (dose, m) in &ms {
             let sd = match m.noise_parameters.first() { Some(Value::Num(x)) => Some(*x), _ => None };
-            let slot = rows.iter_mut().find(|r| r.0.to_bits() == m.time.to_bits() && !r.1.contains_key(m.observable.as_str()));
-            match slot { Some(r) => { r.1.insert(&m.observable, (m.value, sd)); }, None => rows.push((m.time, HashMap::from([(m.observable.as_str(), (m.value, sd))]))) }
+            let same = |r: &(Option<f64>, f64, HashMap<&str, (f64, Option<f64>)>)| r.0.map(f64::to_bits) == dose.map(f64::to_bits) && r.1.to_bits() == m.time.to_bits();
+            match rows.iter_mut().find(|r| same(r) && !r.2.contains_key(m.observable.as_str())) {
+                Some(r) => { r.2.insert(&m.observable, (m.value, sd)); }
+                None => rows.push((*dose, m.time, HashMap::from([(m.observable.as_str(), (m.value, sd))]))),
+            }
         }
-        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let n = rows.len();
+        rows.sort_by(|a, b| a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0)).then(a.1.total_cmp(&b.1)));
         let mk = |name: String, role: Role, values: Vec<Option<f64>>| Column {
             name, role, text: vec![], numeric: true, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, measure: Measure::Is,
             expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false, values,
         };
         let mut cols = vec![];
-        if !*ss { cols.push(mk("time".into(), Role::Time, rows.iter().map(|r| Some(r.0)).collect())); }
+        if let Some(t) = input {
+            let mut ic = mk(t.to_string(), Role::Input, rows.iter().map(|r| r.0).collect());
+            ic.sets = t.to_string();
+            cols.push(ic);
+        }
+        if !*ss && u.fixed_time.is_none() { cols.push(mk("time".into(), Role::Time, rows.iter().map(|r| Some(r.1)).collect())); }
+        let ms: Vec<&Measurement> = ms.iter().map(|x| x.1).collect();
         for o in &obs {
             let od = def.observables.iter().find(|x| x.id == *o).ok_or(format!("observable {o} is not in the observable table"))?;
             let first = ms.iter().find(|m| m.observable == *o).unwrap();
             let map = map_observable(o, &od.formula, &first.observable_parameters, &species, &mut notes);
-            let mut col = mk(o.to_string(), Role::Measured, rows.iter().map(|r| r.1.get(o).map(|v| v.0)).collect());
+            let mut col = mk(o.to_string(), Role::Measured, rows.iter().map(|r| r.2.get(o).map(|v| v.0)).collect());
             (col.measure, col.target, col.expr) = (map.measure, map.target.clone(), map.expr.clone());
             col.log_data = od.transform != Scale::Lin;
             if od.transform == Scale::Log { notes.push(format!("Observable {o} uses a natural-log transform; it is compared on a log10 scale here.")); }
@@ -204,7 +306,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             if od.noise == roadrunner_nitro::fit::Noise::Laplace { col.noise = NoiseChoice::Robust; }
             else if per_point || constant.is_some() {
                 col.noise = NoiseChoice::FromColumn;
-                let sd: Vec<Option<f64>> = rows.iter().map(|r| r.1.get(o).map(|v| v.1.or(constant).unwrap_or(f64::NAN)).filter(|x| x.is_finite())).collect();
+                let sd: Vec<Option<f64>> = rows.iter().map(|r| r.2.get(o).map(|v| v.1.or(constant).unwrap_or(f64::NAN)).filter(|x| x.is_finite())).collect();
                 cols.push(col);
                 cols.push(mk(format!("{o}_sd"), Role::Error { of: o.to_string() }, sd));
                 if let Some(p) = &map.scale_par { carry.push((scale_ids(o, &dname, false).0, p.clone())); }
@@ -224,10 +326,12 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             }
             cols.push(col);
         }
-        let _ = n;
+        let readout = if *ss { ReadOut::SteadyState } else if let Some(t) = u.fixed_time { ReadOut::FixedTime(t) } else { ReadOut::EachTime };
         let mut d = Dataset { name: dname.clone(), source: format!("PEtab {name}"), columns: cols, enabled: true, conditions: vec![], group_settings: vec![],
-                              start: StartChoice::ModelInitial, readout: if *ss { ReadOut::SteadyState } else { ReadOut::EachTime }, weight: 1.0 };
+                              start: StartChoice::ModelInitial, readout, weight: 1.0 };
+        // the conditions every member shares (an input's own value is in its column)
         for (target, v) in cond.get(c.as_str()).map_or(&vec![], |v| *v) {
+            if Some(target.as_str()) == input { continue; }
             match v {
                 Value::Num(x) if x.is_nan() => {}
                 Value::Num(x) => d.conditions.push(CondSetting::known(target, *x)),
@@ -245,9 +349,9 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             }
         }
         if !pre.is_empty() {
-            if pre == c { d.start = StartChoice::AtRestOwn; }
-            else {
-                d.start = StartChoice::AtRestOwn;
+            d.start = StartChoice::AtRestOwn;
+            if u.baseline_preeq { d.start = StartChoice::AtRestBaseline; }
+            else if pre != c {
                 notes.push(format!("{dname}: it starts at rest under condition {pre}, which the screens cannot express; it starts at rest under its own conditions instead."));
             }
         }

@@ -58,8 +58,14 @@ fn dose_response_round_trip() {
     let mut p = demo::example_dose_response().unwrap();
     for q in &mut p.params { if ["kon", "Km", "koff"].contains(&q.id.as_str()) { q.estimate = true; } }
     let (q, notes) = round_trip(&p, "dr");
-    // the doses become one data set each (a PEtab condition each), read at steady state, errors from a column
-    assert!(q.datasets.iter().any(|d| d.readout == ReadOut::SteadyState));
+    // the doses (one PEtab condition each) come back as one data set with L as an Input column, read at steady
+    // state after a baseline at L = 0, as they were made; errors from a column
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(q.datasets.len(), 2);
+    let dr = q.datasets.iter().find(|d| d.readout == ReadOut::SteadyState).expect("a steady-state data set");
+    let l = dr.columns.iter().find(|c| c.role == calib_core::Role::Input).expect("an Input column");
+    assert_eq!((l.sets.as_str(), l.values.iter().flatten().count()), ("L", 7));
+    assert_eq!(dr.start, calib_core::StartChoice::AtRestBaseline);
     assert!(q.datasets.iter().flat_map(|d| d.measured()).any(|c| c.noise == NoiseChoice::FromColumn));
     let (c1, s1) = fit(&p);
     let (c2, s2) = fit(&q);
@@ -154,9 +160,10 @@ fn shared_unknowns_and_own_errors_survive_petab() {
     assert!(p.params.iter().any(|q| q.shown() == "S1 unknown, shared (A)"));
     let (q, notes) = round_trip(&p, "shared");
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(q.datasets.len(), 2);
-    let names: Vec<&str> = q.datasets.iter().map(|d| d.conditions.iter().find(|c| c.target == "S1").unwrap().shared.as_str()).collect();
-    assert!(!names[0].is_empty() && names[0] == names[1], "{names:?}");
+    // the two runs differ only in S2: they come back as one data set with S2 as an Input column
+    assert_eq!(q.datasets.len(), 1);
+    assert!(q.datasets[0].columns.iter().any(|c| c.role == calib_core::Role::Input && c.sets == "S2"));
+    assert!(q.datasets[0].conditions.iter().any(|c| c.target == "S1" && c.unknown));
     assert_eq!(free_with(&q, "S1__").len(), 1, "the shared unknown stays one parameter");
     // errors: shared by default (one per quantity); one data set with its own adds one
     let sigmas = |p: &Project| free_with(p, "sigma_").len();
@@ -168,4 +175,20 @@ fn shared_unknowns_and_own_errors_survive_petab() {
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(q.datasets.iter().flat_map(|d| d.columns.iter()).filter(|c| c.own_error).count(), 1);
     assert_eq!(sigmas(&q), 3, "the separate error stays separate");
+}
+
+#[test]
+fn dose_response_at_a_fixed_time_round_trip() {
+    // read at t = 5 after the dose instead of at steady state: back as one data set, read at that time
+    let mut p = demo::example_dose_response().unwrap();
+    p.datasets[0].readout = ReadOut::FixedTime(5.0);
+    for q in &mut p.params { if ["kon", "Km", "koff"].contains(&q.id.as_str()) { q.estimate = true; } }
+    let (q, notes) = round_trip(&p, "drt");
+    assert!(notes.is_empty(), "{notes:?}");
+    let dr = q.datasets.iter().find(|d| d.columns.iter().any(|c| c.role == calib_core::Role::Input)).expect("a dose response");
+    assert_eq!(dr.readout, ReadOut::FixedTime(5.0));
+    assert!(dr.time_column().is_none());
+    let (_, s1) = fit(&p);
+    let (_, s2) = fit(&q);
+    assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {}", s1.nllh, s2.nllh);
 }
