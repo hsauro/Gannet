@@ -215,9 +215,12 @@ pub struct Column {
     /// rather than one for the data set.
     #[serde(default)]
     pub scale_per_group: bool,
-    /// Measured columns: the data are compared on a log10 scale (fold changes, log-normal data).
+    /// Measured columns: the data are compared on a log scale (fold changes, log-normal data): log10, or the
+    /// natural log when `log_natural`.
     #[serde(default)]
     pub log_data: bool,
+    #[serde(default)]
+    pub log_natural: bool,
     /// Input columns: the model quantity it sets ("" = not connected).
     #[serde(default)]
     pub sets: String,
@@ -254,6 +257,8 @@ impl Column {
         }
     }
     /// Cell text of row r (from `text`, else the number).
+    /// The log the data are compared on: "log10" or "ln".
+    pub fn log_unit(&self) -> &'static str { if self.log_natural { "ln" } else { "log10" } }
     pub fn cell(&self, r: usize) -> String {
         self.text.get(r).cloned().unwrap_or_else(|| self.values.get(r).copied().flatten().map_or(String::new(), |v| v.to_string()))
     }
@@ -345,7 +350,7 @@ impl Dataset {
             let values: Vec<Option<f64>> = raw.iter().map(|s| parse_number(s)).collect();
             let numeric = raw.iter().zip(&values).all(|(s, v)| v.is_some() || is_blank(s));
             Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, scale_per_group: false,
-                     measure: Measure::Is, expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false }
+                     measure: Measure::Is, expr: String::new(), share_scale: false, log_data: false, log_natural: false, sets: String::new(), factor: 1.0, guessed: false }
         }).collect();
         Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![], preeq_conditions: vec![], changes: vec![],
                      start: StartChoice::ModelInitial, readout: ReadOut::EachTime, weight: 1.0 })

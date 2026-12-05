@@ -386,7 +386,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         rows.sort_by(|a, b| a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0)).then(a.2.cmp(&b.2)).then(a.1.total_cmp(&b.1)));
         let mk = |name: String, role: Role, values: Vec<Option<f64>>| Column {
             name, role, text: vec![], numeric: true, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, scale_per_group: false, measure: Measure::Is,
-            expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false, values,
+            expr: String::new(), share_scale: false, log_data: false, log_natural: false, sets: String::new(), factor: 1.0, guessed: false, values,
         };
         let mut cols = vec![];
         if let Some(t) = input {
@@ -420,8 +420,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
                 }
             }
             (col.measure, col.target, col.expr) = (map.measure, map.target.clone(), map.expr.clone());
-            col.log_data = od.transform != Scale::Lin;
-            if od.transform == Scale::Log { notes.push(format!("Observable {o} uses a natural-log transform; it is compared on a log10 scale here.")); }
+            (col.log_data, col.log_natural) = (od.transform != Scale::Lin, od.transform == Scale::Log);
             // the error: per point (a number), estimated (a parameter), or another formula
             let nf = compact(&od.noise_formula);
             let per_point = nf == format!("noiseParameter1_{o}") && ms.iter().filter(|m| m.observable == *o).all(|m| matches!(m.noise_parameters.first(), Some(Value::Num(_))));

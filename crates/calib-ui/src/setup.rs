@@ -589,14 +589,26 @@ fn measured_lines(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, species: &[Str
             }
             egui::CollapsingHeader::new("More").id_salt(("calib_more", sel, k)).show(ui, |ui| {
                 changed |= ui.add(Checkbox::new(&mut c.log_data, "Compare on a log scale (fold changes, log-normal data)")).changed();
-                if c.log_data { ui.weak("Values at or below 0 are left out, and the errors are estimated on the log scale."); }
+                if c.log_data {
+                    ui.horizontal(|ui| {
+                        ui.label("Log:");
+                        changed |= ui.radio_value(&mut c.log_natural, false, "log10").changed();
+                        changed |= ui.radio_value(&mut c.log_natural, true, "natural (ln)").changed();
+                    });
+                    ui.weak("Values at or below 0 are left out. Errors are estimated on the log scale, unless \"from column\" is chosen: the error column is then read as an SD in the same log units.");
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Errors:");
                 let col = errs.iter().find(|(of, _)| *of == c.name).map(|(_, n)| n.clone());
                 let now = c.noise_in_effect(col.is_some());
+                // on a log scale the error column is used only when chosen explicitly (automatic means estimated)
+                let now = if c.log_data && now == NoiseChoice::FromColumn && c.noise != NoiseChoice::FromColumn { NoiseChoice::Constant } else { now };
                 relative |= now.is_relative();
-                let label = |n: NoiseChoice| if n == NoiseChoice::FromColumn { format!("from column {}", col.clone().unwrap_or_default()) } else { n.label().to_string() };
+                let unit = c.log_data.then(|| c.log_unit());
+                let label = |n: NoiseChoice| if n == NoiseChoice::FromColumn {
+                    match unit { Some(u) => format!("from column {} (an SD in {u} units)", col.clone().unwrap_or_default()), None => format!("from column {}", col.clone().unwrap_or_default()) }
+                } else { n.label().to_string() };
                 egui::ComboBox::from_id_salt(("calib_noise", sel, k)).selected_text(label(now)).show_ui(ui, |ui| {
                     for n in NoiseChoice::ALL {
                         if n == NoiseChoice::FromColumn && col.is_none() { continue; }

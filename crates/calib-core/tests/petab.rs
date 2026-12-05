@@ -361,3 +361,38 @@ fn petab_v2_periods_import_as_changes() {
     let (e0, e1) = (p0.evaluate(&p0.nominal(), false, false).unwrap(), c.problem.evaluate(&c.start_theta(), false, false).unwrap());
     assert!((e0.nllh - e1.nllh).abs() < 1e-6 * (1.0 + e0.nllh.abs()), "{} vs {}", e0.nllh, e1.nllh);
 }
+
+#[test]
+fn natural_log_data_with_errors_in_log_units() {
+    use calib_core::{Dataset, Role};
+    // the time course's S1 compared on the natural log, with an error column of SDs in ln units
+    let p0 = demo::example_project().unwrap();
+    let d0 = &p0.datasets[0];
+    let mut csv = String::from("time,S1,S1_sd\n");
+    for r in 0..d0.n_rows() {
+        if let (Some(t), Some(y)) = (d0.columns[0].values[r], d0.columns[1].values[r]) { if y > 0.0 { csv += &format!("{t},{y},0.1\n"); } }
+    }
+    let mut d = Dataset::parse(&csv, "Log data", "test").unwrap();
+    for c in &mut d.columns {
+        match c.name.as_str() {
+            "time" => c.role = Role::Time,
+            "S1" => { c.role = Role::Measured; c.target = "S1".into(); c.log_data = true; c.log_natural = true; c.noise = NoiseChoice::FromColumn; }
+            _ => c.role = Role::Error { of: "S1".into() },
+        }
+    }
+    let mut p = p0.clone();
+    p.datasets = vec![d];
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    p.sync_params(&info);
+    for q in &mut p.params { q.estimate = true; }
+    let c = compile(&p, &info).unwrap();
+    assert!(c.def.observables.iter().all(|o| o.transform == roadrunner_nitro::fit::Scale::Log));
+    assert!(c.def.measurements.iter().all(|m| matches!(m.noise_parameters.first(), Some(roadrunner_nitro::fit::Value::Num(x)) if *x == 0.1)));
+    let (q, notes) = round_trip(&p, "ln");
+    assert!(notes.is_empty(), "{notes:?}");
+    let col = q.datasets[0].measured().next().unwrap();
+    assert!(col.log_data && col.log_natural && col.noise == NoiseChoice::FromColumn);
+    let (_, s1) = fit(&p);
+    let (_, s2) = fit(&q);
+    assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {}", s1.nllh, s2.nllh);
+}

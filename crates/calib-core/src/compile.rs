@@ -95,8 +95,9 @@ pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> 
             }
             if c.log_data {
                 let bad = c.values.iter().flatten().filter(|v| !(**v > 0.0)).count();
-                if bad > 0 { out.push(issue(Step::Connect, Level::Warning, format!("{n}: {bad} values of {} are 0 or below and cannot be compared on a log scale; they are left out.", c.name))); }
-                if !matches!(c.noise, NoiseChoice::Auto | NoiseChoice::Constant | NoiseChoice::Robust) {
+                if bad > 0 { out.push(issue(Step::Connect, Level::Warning, format!("{n}: {bad} {} of {} {} 0 or below and cannot be compared on a log scale; {} left out.",
+                    if bad == 1 { "value" } else { "values" }, c.name, if bad == 1 { "is" } else { "are" }, if bad == 1 { "it is" } else { "they are" }))); }
+                if !matches!(c.noise, NoiseChoice::Auto | NoiseChoice::Constant | NoiseChoice::Robust | NoiseChoice::FromColumn) {
                     out.push(issue(Step::Connect, Level::Note, format!("{n}: on a log scale the errors of {} are estimated by the program.", c.name)));
                 }
                 continue;
@@ -402,7 +403,13 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             if !c.connected() { return Err(format!("{}: column {} is not connected", d.name, c.name)); }
             let errc = d.error_column(&c.name);
             // on a log scale the error is estimated in log units (an error column or relative errors do not apply)
-            let choice = match (c.log_data, c.noise_in_effect(errc.is_some())) { (true, NoiseChoice::Robust) => NoiseChoice::Robust, (true, _) => NoiseChoice::Constant, (false, n) => n };
+            // on a log scale: estimated, robust, or (when chosen) the error column read as an SD in the log's units
+            let choice = match (c.log_data, c.noise_in_effect(errc.is_some())) {
+                (true, NoiseChoice::Robust) => NoiseChoice::Robust,
+                (true, NoiseChoice::FromColumn) if c.noise == NoiseChoice::FromColumn => NoiseChoice::FromColumn,
+                (true, _) => NoiseChoice::Constant,
+                (false, n) => n,
+            };
             // the quantity the error parameters are named after: the connected species, or the column
             let t = if c.measure == Measure::Expression { slug(&c.name) } else { c.target.clone() };
             let m = if c.log_data { 1.0 } else { data_scale(project, &c.target).max(c.values.iter().flatten().fold(0.0, |a: f64, v| a.max(v.abs()))) };
@@ -420,7 +427,8 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             };
             // an error of its own: its own observable and error parameters, named after the data set
             let own = if c.own_error { format!("__{}", slug(&d.name)) } else { String::new() };
-            let base_obs = format!("obs_{side}__{code}{}{own}", if c.log_data { "__log" } else { "" });
+            let lg = if !c.log_data { "" } else if c.log_natural { "_ln" } else { "_log" };
+            let base_obs = format!("obs_{side}__{code}{}{own}", if c.log_data { format!("_{lg}") } else { String::new() });
             // the scale factor and background as observable parameters; with one per group, each group's own
             // observable (so a drawn curve takes its own group's scale)
             let per_group = d.scales_per_group(c);
@@ -446,9 +454,8 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             for obs in &obs_list {
             let obs = obs.clone();
             if !obs_ids.contains(&obs) {
-                let lg = if c.log_data { "_log" } else { "" };
                 let (sig, rel, lap) = (format!("sigma_{t}{lg}{own}"), format!("sigmarel_{t}{own}"), format!("laplace_{t}{lg}{own}"));
-                let what = if c.log_data { format!("{} (log10)", c.name) } else if c.measure == Measure::Expression { c.name.clone() } else { t.clone() };
+                let what = if c.log_data { format!("{} ({})", c.name, c.log_unit()) } else if c.measure == Measure::Expression { c.name.clone() } else { t.clone() };
                 let what = if c.own_error { format!("{what} in {}", d.name) } else { what };
                 let (lo, hi, nom) = if c.log_data { (1e-4, 10.0, 0.1) } else { (m * 1e-4, m * 10.0, m * 0.05) };
                 let noise_formula = match choice {
@@ -472,7 +479,7 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
                     Measure::Expression => c.expr.clone(),
                 };
                 observables.push(ObservableDef { id: obs.clone(), formula, noise_formula, noise: if robust { Noise::Laplace } else { Noise::Normal },
-                                                 transform: if c.log_data { Scale::Log10 } else { Scale::Lin } });
+                                                 transform: if !c.log_data { Scale::Lin } else if c.log_natural { Scale::Log } else { Scale::Log10 } });
                 obs_ids.push(obs.clone());
             }
             }
