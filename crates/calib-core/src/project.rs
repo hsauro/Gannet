@@ -271,6 +271,14 @@ fn slug(s: &str) -> String {
 }
 
 /// The id of the parameter estimated for an unknown value of `target` in data set `dataset` (and group).
+/// The parameter id of an unknown condition value: a shared one by its name, else its data set's (and group's) own.
+pub fn cond_unknown_id(c: &crate::data::CondSetting, dataset: &str, group: Option<&str>) -> String {
+    if c.shared.is_empty() { unknown_id(&c.target, dataset, group) } else { shared_unknown_id(&c.target, &c.shared) }
+}
+
+/// The parameter id of a shared unknown: one per (quantity, share name).
+pub fn shared_unknown_id(target: &str, name: &str) -> String { format!("{}__shared__{}", slug(target), slug(name)) }
+
 pub fn unknown_id(target: &str, dataset: &str, group: Option<&str>) -> String {
     match group {
         Some(g) => format!("{}__{}__{}", slug(target), slug(dataset), slug(g)),
@@ -286,6 +294,17 @@ pub fn scale_ids(column: &str, dataset: &str, shared: bool) -> (String, String) 
 }
 
 impl Project {
+    /// The names of shared unknowns in use, per quantity: (target, name), each once, in order of first use.
+    pub fn share_names(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = vec![];
+        for d in &self.datasets {
+            for c in d.conditions.iter().chain(d.group_settings.iter().flat_map(|g| g.conditions.iter())) {
+                if c.unknown && !c.shared.is_empty() && !out.iter().any(|o| o.0 == c.target && o.1 == c.shared) { out.push((c.target.clone(), c.shared.clone())); }
+            }
+        }
+        out
+    }
+
     pub fn new() -> Project { Project { format: FORMAT, effort: 1, ..Default::default() } }
 
     pub fn to_json(&self) -> Result<String, String> { serde_json::to_string_pretty(self).map_err(|e| e.to_string()) }
@@ -325,12 +344,14 @@ impl Project {
             ParamSetting { id, estimate: true, start: v, lower: v / 100.0, upper: v * 100.0, log: true, label: Some(label), prior: None }
         };
         for d in &self.datasets {
+            // a shared unknown is one parameter however many runs use it (`add` keeps the first)
+            let label = |c: &crate::data::CondSetting, own: String| if c.shared.is_empty() { own } else { format!("{} unknown, shared ({})", c.target, c.shared) };
             for c in d.conditions.iter().filter(|c| c.unknown && !c.target.is_empty()) {
-                add(unknown(unknown_id(&c.target, &d.name, None), format!("{} in {}, unknown", c.target, d.name), &c.target));
+                add(unknown(cond_unknown_id(c, &d.name, None), label(c, format!("{} in {}, unknown", c.target, d.name)), &c.target));
             }
             for g in &d.group_settings {
                 for c in g.conditions.iter().filter(|c| c.unknown && !c.target.is_empty()) {
-                    add(unknown(unknown_id(&c.target, &d.name, Some(&g.value)), format!("{} in {} ({}), unknown", c.target, d.name, g.value), &c.target));
+                    add(unknown(cond_unknown_id(c, &d.name, Some(&g.value)), label(c, format!("{} in {} ({}), unknown", c.target, d.name, g.value)), &c.target));
                 }
             }
             for c in d.measured() {

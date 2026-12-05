@@ -120,3 +120,52 @@ fn priors_pull_the_fit_and_survive_petab() {
     assert_eq!(back.kind, PriorKind::Normal);
     assert!((back.a - 0.3).abs() < 1e-12 && (back.b - 0.005).abs() < 1e-12);
 }
+
+/// Free parameters of a compiled project whose id contains `part`.
+fn free_with(p: &Project, part: &str) -> Vec<String> {
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    let c = compile(p, &info).unwrap();
+    c.free.iter().filter(|f| f.id.contains(part)).map(|f| f.id.clone()).collect()
+}
+
+#[test]
+fn shared_unknowns_and_own_errors_survive_petab() {
+    use calib_core::CondSetting;
+    // two data sets of the time course; the starting amount of S1 unknown in both, and S2 set differently so
+    // the two stay separate runs
+    let mut p = demo::example_project().unwrap();
+    let mut d2 = p.datasets[0].clone();
+    d2.name = "Repeat".into();
+    p.datasets.push(d2);
+    for (k, d) in p.datasets.iter_mut().enumerate() {
+        d.conditions.push(CondSetting::unknown("S1"));
+        d.conditions.push(CondSetting::known("S2", 0.1 * k as f64));
+    }
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    p.sync_params(&info);
+    for q in &mut p.params { q.estimate = true; }
+    // own unknowns: one per data set
+    assert_eq!(free_with(&p, "S1__").len(), 2);
+    // shared: one, described as such
+    for d in &mut p.datasets { d.conditions[0].shared = "A".into(); }
+    p.sync_params(&info);
+    for q in &mut p.params { q.estimate = true; }
+    assert_eq!(free_with(&p, "S1__").len(), 1);
+    assert!(p.params.iter().any(|q| q.shown() == "S1 unknown, shared (A)"));
+    let (q, notes) = round_trip(&p, "shared");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(q.datasets.len(), 2);
+    let names: Vec<&str> = q.datasets.iter().map(|d| d.conditions.iter().find(|c| c.target == "S1").unwrap().shared.as_str()).collect();
+    assert!(!names[0].is_empty() && names[0] == names[1], "{names:?}");
+    assert_eq!(free_with(&q, "S1__").len(), 1, "the shared unknown stays one parameter");
+    // errors: shared by default (one per quantity); one data set with its own adds one
+    let sigmas = |p: &Project| free_with(p, "sigma_").len();
+    assert_eq!(sigmas(&p), 2);
+    let k = p.datasets[1].columns.iter().position(|c| c.name == "S1").unwrap();
+    p.datasets[1].columns[k].own_error = true;
+    assert_eq!(sigmas(&p), 3);
+    let (q, notes) = round_trip(&p, "ownerr");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(q.datasets.iter().flat_map(|d| d.columns.iter()).filter(|c| c.own_error).count(), 1);
+    assert_eq!(sigmas(&q), 3, "the separate error stays separate");
+}

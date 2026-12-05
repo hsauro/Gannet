@@ -66,7 +66,7 @@ fn dose_response_and_time_course_fit_together() {
 fn unknown_condition_is_estimated() {
     // the time course's ligand level treated as unknown: a parameter appears and is fitted back near 10
     let mut p = demo::example_dose_response().unwrap();
-    p.datasets[1].conditions[0] = CondSetting { target: "L".into(), value: 0.0, unknown: true };
+    p.datasets[1].conditions[0] = CondSetting::unknown("L");
     let info = ModelInfo::from_antimony(&p.model).unwrap();
     p.sync_params(&info);
     let u = p.params.iter().find(|q| q.generated()).expect("a generated parameter");
@@ -137,7 +137,7 @@ fn groups_split_runs_and_curves() {
     let mut d = calib_core::Dataset::parse(csv, "Lines", "t").unwrap();
     d.guess_roles(&info.species_ids(), &info.param_ids());
     assert_eq!(d.group_values(), vec!["wt".to_string(), "ko".to_string()]);
-    d.group_settings.push(calib_core::GroupSetting { value: "ko".into(), conditions: vec![CondSetting { target: "kon".into(), value: 0.0, unknown: true }] });
+    d.group_settings.push(calib_core::GroupSetting { value: "ko".into(), conditions: vec![CondSetting::unknown("kon")] });
     p.datasets = vec![d];
     p.sync_params(&info);
     assert!(p.params.iter().any(|q| q.shown() == "kon in Lines (ko), unknown"));

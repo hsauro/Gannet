@@ -105,6 +105,15 @@ pub struct CondSetting {
     pub value: f64,
     #[serde(default)]
     pub unknown: bool,
+    /// For an unknown: the name of a shared unknown (one estimated value for every run, in any data set, that
+    /// marks the same quantity unknown under the same name); empty: the unknown is this data set's (or group's) own.
+    #[serde(default)]
+    pub shared: String,
+}
+
+impl CondSetting {
+    pub fn known(target: &str, value: f64) -> CondSetting { CondSetting { target: target.into(), value, unknown: false, shared: String::new() } }
+    pub fn unknown(target: &str) -> CondSetting { CondSetting { target: target.into(), value: 0.0, unknown: true, shared: String::new() } }
 }
 
 /// What was different for one value of a Group column.
@@ -190,6 +199,10 @@ pub struct Column {
     /// this name, rather than its own.
     #[serde(default)]
     pub share_scale: bool,
+    /// Measured columns: an estimated error of its own, separate from other data sets that measure the same
+    /// quantity (another lab or instrument); otherwise one estimated error per measured quantity.
+    #[serde(default)]
+    pub own_error: bool,
     /// Measured columns: the data are compared on a log10 scale (fold changes, log-normal data).
     #[serde(default)]
     pub log_data: bool,
@@ -305,7 +318,7 @@ impl Dataset {
             let name = if n.is_empty() { format!("column {}", k + 1) } else { n };
             let values: Vec<Option<f64>> = raw.iter().map(|s| parse_number(s)).collect();
             let numeric = raw.iter().zip(&values).all(|(s, v)| v.is_some() || is_blank(s));
-            Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto,
+            Column { name, role: Role::Ignore, values, text: raw, numeric, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false,
                      measure: Measure::Is, expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false }
         }).collect();
         Ok(Dataset { name: name.to_string(), source: source.to_string(), columns, enabled: true, conditions: vec![], group_settings: vec![],

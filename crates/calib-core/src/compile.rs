@@ -8,7 +8,7 @@
 
 use crate::data::{CondSetting, Dataset, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 use crate::model::ModelInfo;
-use crate::project::{Project, scale_ids, unknown_id};
+use crate::project::{Project, cond_unknown_id, scale_ids};
 use roadrunner_nitro::fit::predict::{PredPoint, Prediction};
 use roadrunner_nitro::fit::{Measurement, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value, fisher};
 use std::collections::HashMap;
@@ -138,7 +138,7 @@ fn put(v: &mut Vec<(String, Value)>, target: &str, value: Value) {
 }
 
 fn cond_value(c: &CondSetting, dataset: &str, group: Option<&str>) -> Value {
-    if c.unknown { Value::Par(unknown_id(&c.target, dataset, group)) } else { Value::Num(c.value) }
+    if c.unknown { Value::Par(cond_unknown_id(c, dataset, group)) } else { Value::Num(c.value) }
 }
 
 /// The fixed and group conditions of a run (before its inputs).
@@ -364,7 +364,9 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
                 Measure::ScaledWithBackground => format!("{}_sfb_d{i}", slug(&c.target)),
                 Measure::Expression => { if !exprs.contains(&c.expr) { exprs.push(c.expr.clone()); } format!("x{}", exprs.iter().position(|e| *e == c.expr).unwrap()) }
             };
-            let obs = format!("obs_{side}__{code}{}", if c.log_data { "__log" } else { "" });
+            // an error of its own: its own observable and error parameters, named after the data set
+            let own = if c.own_error { format!("__{}", slug(&d.name)) } else { String::new() };
+            let obs = format!("obs_{side}__{code}{}{own}", if c.log_data { "__log" } else { "" });
             let (sid, bid) = scale_ids(&c.name, &d.name, c.share_scale);
             let obs_params = match c.measure {
                 Measure::Scaled => vec![Value::Par(sid.clone())],
@@ -376,8 +378,9 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             let robust = choice == NoiseChoice::Robust && purpose == Purpose::Fit;
             if !obs_ids.contains(&obs) {
                 let lg = if c.log_data { "_log" } else { "" };
-                let (sig, rel, lap) = (format!("sigma_{t}{lg}"), format!("sigmarel_{t}"), format!("laplace_{t}{lg}"));
+                let (sig, rel, lap) = (format!("sigma_{t}{lg}{own}"), format!("sigmarel_{t}{own}"), format!("laplace_{t}{lg}{own}"));
                 let what = if c.log_data { format!("{} (log10)", c.name) } else if c.measure == Measure::Expression { c.name.clone() } else { t.clone() };
+                let what = if c.own_error { format!("{what} in {}", d.name) } else { what };
                 let (lo, hi, nom) = if c.log_data { (1e-4, 10.0, 0.1) } else { (m * 1e-4, m * 10.0, m * 0.05) };
                 let noise_formula = match choice {
                     NoiseChoice::FromColumn | NoiseChoice::RelMean | NoiseChoice::RelMeanSquare | NoiseChoice::RelSd => format!("noiseParameter1_{obs}"),

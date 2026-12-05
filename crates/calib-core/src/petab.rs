@@ -8,7 +8,7 @@
 use crate::compile::Compiled;
 use crate::data::{Column, CondSetting, Dataset, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 use crate::model::ModelInfo;
-use crate::project::{ParamSetting, PriorSetting, Project, scale_ids, unknown_id};
+use crate::project::{ParamSetting, PriorSetting, Project, cond_unknown_id, scale_ids};
 use roadrunner_nitro::fit::{Measurement, ParamDef, ProblemDef, Scale, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -146,6 +146,8 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
     project.model = def.sbml.clone();
     // settings to copy onto generated parameters once they exist: (our id, PEtab parameter)
     let mut carry: Vec<(String, String)> = vec![];
+    // estimated error parameters: (data set index, column, measured quantity, PEtab parameter)
+    let mut err_ids: Vec<(usize, String, String, String)> = vec![];
 
     // one data set per (simulation condition, pre-equilibration, read along time or at steady state)
     let mut groups: Vec<((String, String, bool), Vec<&Measurement>)> = vec![];
@@ -154,6 +156,15 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         match groups.iter_mut().find(|g| g.0 == key) { Some(g) => g.1.push(m), None => groups.push((key, vec![m])) }
     }
     let several_kinds = |c: &str, p: &str| groups.iter().filter(|g| g.0 .0 == c && g.0 .1 == p).count() > 1;
+    // an estimated parameter that is the value of a condition in more than one data set: one shared unknown, named
+    // after the PEtab parameter (one unknown per data set would change the problem)
+    let mut cond_uses: HashMap<&str, usize> = HashMap::new();
+    for ((c, _, _), _) in &groups {
+        let Some(ov) = cond.get(c.as_str()) else { continue };
+        for (_, v) in ov.iter() {
+            if let Value::Par(p) = v { *cond_uses.entry(p.as_str()).or_default() += 1; }
+        }
+    }
     for ((c, pre, ss), ms) in &groups {
         let mut dname = if pre.is_empty() { c.clone() } else { format!("{c} after {pre}") };
         if *ss && several_kinds(c, pre) { dname += ", steady state"; }
@@ -169,7 +180,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         let n = rows.len();
         let mk = |name: String, role: Role, values: Vec<Option<f64>>| Column {
-            name, role, text: vec![], numeric: true, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, measure: Measure::Is,
+            name, role, text: vec![], numeric: true, target: String::new(), use_error_column: true, noise: NoiseChoice::Auto, own_error: false, measure: Measure::Is,
             expr: String::new(), share_scale: false, log_data: false, sets: String::new(), factor: 1.0, guessed: false, values,
         };
         let mut cols = vec![];
@@ -186,6 +197,10 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             let nf = compact(&od.noise_formula);
             let per_point = nf == format!("noiseParameter1_{o}") && ms.iter().filter(|m| m.observable == *o).all(|m| matches!(m.noise_parameters.first(), Some(Value::Num(_))));
             let constant = nf.parse::<f64>().ok();
+            // the estimated error parameter behind this column, to tell shared errors from separate ones
+            let first_np = ms.iter().find(|m| m.observable == *o).and_then(|m| m.noise_parameters.first());
+            let err: Option<String> = if pdef.get(nf.as_str()).is_some_and(|p| p.estimate) { Some(nf.clone()) }
+                else if let (true, Some(Value::Par(p))) = (nf.starts_with("noiseParameter1_"), first_np) { Some(p.clone()) } else { None };
             if od.noise == roadrunner_nitro::fit::Noise::Laplace { col.noise = NoiseChoice::Robust; }
             else if per_point || constant.is_some() {
                 col.noise = NoiseChoice::FromColumn;
@@ -203,6 +218,10 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             }
             if let Some(p) = &map.scale_par { carry.push((scale_ids(o, &dname, false).0, p.clone())); }
             if let Some(p) = &map.bg_par { carry.push((scale_ids(o, &dname, false).1, p.clone())); }
+            if let Some(e) = err {
+                let key = if col.measure == Measure::Expression { col.expr.clone() } else { col.target.clone() };
+                err_ids.push((project.datasets.len(), col.name.clone(), key, e));
+            }
             cols.push(col);
         }
         let _ = n;
@@ -211,13 +230,15 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         for (target, v) in cond.get(c.as_str()).map_or(&vec![], |v| *v) {
             match v {
                 Value::Num(x) if x.is_nan() => {}
-                Value::Num(x) => d.conditions.push(CondSetting { target: target.clone(), value: *x, unknown: false }),
+                Value::Num(x) => d.conditions.push(CondSetting::known(target, *x)),
                 Value::Par(p) if pdef.get(p.as_str()).is_some_and(|q| q.estimate) => {
-                    d.conditions.push(CondSetting { target: target.clone(), value: 0.0, unknown: true });
-                    carry.push((unknown_id(target, &dname, None), p.clone()));
+                    let mut u = CondSetting::unknown(target);
+                    if cond_uses.get(p.as_str()).copied().unwrap_or(0) > 1 { u.shared = p.clone(); }
+                    carry.push((cond_unknown_id(&u, &dname, None), p.clone()));
+                    d.conditions.push(u);
                 }
                 Value::Par(p) => match pdef.get(p.as_str()) {
-                    Some(q) => d.conditions.push(CondSetting { target: target.clone(), value: q.nominal, unknown: false }),
+                    Some(q) => d.conditions.push(CondSetting::known(target, q.nominal)),
                     None => notes.push(format!("Condition {c}: {target} = {p} is not a known parameter; left out.")),
                 },
                 Value::Expr(e) => notes.push(format!("Condition {c}: {target} = {e} is a formula, which the screens cannot hold; left out.")),
@@ -235,6 +256,24 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
     }
 
     // parameters: model parameters take their PEtab settings; generated ones those carried over
+    // a measured quantity whose data sets use different error parameters: the most used one stays the shared
+    // error; the data sets with another get an error of their own (one per data set)
+    let mut keys: Vec<&str> = vec![];
+    for e in &err_ids { if !keys.contains(&e.2.as_str()) { keys.push(&e.2); } }
+    for k in keys {
+        let of: Vec<&(usize, String, String, String)> = err_ids.iter().filter(|e| e.2 == k).collect();
+        let mut ids: Vec<(&str, usize)> = vec![];
+        for e in &of { match ids.iter_mut().find(|x| x.0 == e.3) { Some(x) => x.1 += 1, None => ids.push((&e.3, 1)) } }
+        if ids.len() < 2 { continue; }
+        let main = ids.iter().max_by_key(|x| x.1).unwrap().0;
+        for e in of.iter().filter(|e| e.3 != main) {
+            if let Some(c) = project.datasets[e.0].columns.iter_mut().find(|c| c.name == e.1) { c.own_error = true; }
+        }
+        // two or more data sets sharing an error other than the main one: each gets its own here
+        if ids.iter().any(|x| x.0 != main && x.1 > 1) {
+            notes.push(format!("The errors of {k} come in more than two shared groups; data sets outside the largest group each get an error of their own."));
+        }
+    }
     project.sync_params(&info);
     let setting = |p: &ParamDef| (p.estimate, p.nominal, p.lb, p.ub, p.scale != Scale::Lin);
     for s in &mut project.params {

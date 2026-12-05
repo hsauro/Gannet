@@ -84,7 +84,7 @@ pub fn example_dose_response() -> Result<Project, String> {
     let mut tc = String::from("time,Rp\n");
     for r in simulate(&truth, &["Rp"], &times)? { tc += &format!("{},{:.4}\n", r[0], r[1] + 0.03 * g.next()); }
     let mut p = project(RECEPTOR, vec![(dose, "Dose response"), (tc, "Time course, L = 10")])?;
-    p.datasets[1].conditions.push(CondSetting { target: "L".into(), value: 10.0, unknown: false });
+    p.datasets[1].conditions.push(CondSetting::known("L", 10.0));
     let info = ModelInfo::from_antimony(RECEPTOR)?;
     p.sync_params(&info);
     Ok(p)
