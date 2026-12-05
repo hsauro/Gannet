@@ -5,8 +5,12 @@
 
 mod fit;
 mod fit_tabs;
+mod palette;
+mod petab_view;
 mod plots;
 mod setup;
+
+pub use fit::FitAction;
 
 use calib_core::{Compiled, Issue, Level, ModelInfo, Project, Step};
 use elegance::SegmentedControl;
@@ -16,7 +20,7 @@ use std::sync::Arc;
 pub type Editor<'a> = &'a mut dyn FnMut(&mut egui::Ui, &mut String) -> bool;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode { Setup, Fit }
+enum Mode { Setup, Fit, Petab }
 
 pub struct Calibration {
     project: Project,
@@ -32,6 +36,10 @@ pub struct Calibration {
     mode: Mode,
     setup: setup::Setup,
     fit: fit::FitWorkspace,
+    palette: palette::Palette,
+    petab_tab: usize,
+    /// Notes to show once (a PEtab import's mapping notes, an export's).
+    notes: Option<(String, Vec<String>)>,
 }
 
 impl Default for Calibration {
@@ -43,6 +51,7 @@ impl Calibration {
         let mut c = Calibration {
             project, rev: 1, saved_rev: 1, info: Err(String::new()), info_for: "\u{0}".into(), issues: vec![], issues_rev: 0,
             compiled: None, mode: Mode::Setup, setup: setup::Setup::default(), fit: fit::FitWorkspace::default(),
+            palette: palette::Palette::default(), petab_tab: 0, notes: None,
         };
         c.refresh();
         c.saved_rev = c.rev;
@@ -53,6 +62,20 @@ impl Calibration {
     pub fn project(&self) -> &Project { &self.project }
     /// Replace the project (New, Open): all screens start afresh.
     pub fn set_project(&mut self, project: Project) { *self = Calibration::new(project); }
+
+    /// Replace the project with an imported PEtab problem, and show what did not map cleanly.
+    pub fn set_imported(&mut self, imported: calib_core::petab::Imported) {
+        *self = Calibration::new(imported.project);
+        self.rev += 1; // an import is unsaved work
+        if !imported.notes.is_empty() { self.notes = Some(("Imported from PEtab".into(), imported.notes)); }
+    }
+
+    /// Write the problem as it stands to `dir` as PEtab v1. Returns notes on what PEtab v1 cannot hold.
+    pub fn export_petab(&mut self, dir: &std::path::Path) -> Result<Vec<String>, String> {
+        let info = self.info.as_ref().map_err(|e| format!("The model has errors: {e}"))?.clone();
+        let c = calib_core::compile(&self.project, &info)?;
+        calib_core::petab::export(&c, dir)
+    }
     pub fn is_dirty(&self) -> bool { self.rev != self.saved_rev }
     pub fn mark_saved(&mut self) { self.saved_rev = self.rev; }
 
@@ -103,20 +126,32 @@ impl Calibration {
         self.compiled.as_ref().map(|c| c.1.clone())
     }
 
-    /// Draw the calibration screens into `ui`. `editor` draws the model editor.
-    pub fn show(&mut self, ui: &mut egui::Ui, editor: Editor) {
+    /// Draw the calibration screens into `ui`. `editor` draws the model editor. `host` lists the host's own
+    /// commands (id, label) for the command palette; the id of one the user chose is returned for the host to do.
+    pub fn show(&mut self, ui: &mut egui::Ui, editor: Editor, host: &[(String, String)]) -> Option<String> {
+        // before anything draws, so a focused text box (the model editor) never sees the shortcut
+        if palette::Palette::shortcut(ui.ctx()) { self.palette.toggle(); }
         self.refresh();
         let ok = self.setup_ok();
-        if !ok { self.mode = Mode::Setup; }
+        if !ok && self.mode == Mode::Fit { self.mode = Mode::Setup; }
         egui::Panel::top("calib_mode_bar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let mut m = if self.mode == Mode::Setup { 0 } else { 1 };
+                let mut m = match self.mode { Mode::Setup => 0, Mode::Fit => 1, Mode::Petab => 2 };
+                let before = m;
                 ui.add(SegmentedControl::new(&mut m, ["Setup", "Fit"]));
-                self.mode = if m == 1 && ok { Mode::Fit } else { Mode::Setup };
+                if m != before { self.mode = if m == 1 && ok { Mode::Fit } else { Mode::Setup }; }
                 ui.add_space(12.0);
                 if ok { ui.weak(self.summary_line()); }
                 else { ui.colored_label(ui.visuals().warn_fg_color, "Fix the red items in Setup to open Fit."); }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(elegance::Button::new("Commands (Ctrl+K)").size(elegance::ButtonSize::Small).outline()).clicked() { self.palette.toggle(); }
+                    let label = if self.mode == Mode::Petab { "Close PEtab view" } else { "PEtab view" };
+                    if ui.add(elegance::Button::new(label).size(elegance::ButtonSize::Small).outline())
+                        .on_hover_text("The problem as built, in PEtab's tables (read-only)").clicked() {
+                        self.mode = if self.mode == Mode::Petab { Mode::Setup } else { Mode::Petab };
+                    }
+                });
             });
             ui.add_space(4.0);
         });
@@ -134,8 +169,65 @@ impl Calibration {
                     changed = self.fit.show(ui, &mut self.project, info, compiled, self.rev, &self.issues);
                 }
             }
+            Mode::Petab => {
+                let compiled = self.compiled(ui.ctx());
+                petab_view::show(ui, &mut self.petab_tab, compiled);
+            }
         }
         if changed { self.touch(); }
+        self.notes_window(ui.ctx());
+        let mut cmds = self.commands(ok);
+        cmds.extend(host.iter().cloned());
+        let chosen = self.palette.show(ui.ctx(), &cmds)?;
+        if self.run_command(&chosen, ok) { return None; }
+        Some(chosen)
+    }
+
+    fn notes_window(&mut self, ctx: &egui::Context) {
+        let Some((title, notes)) = &self.notes else { return };
+        let mut open = true;
+        egui::Window::new(title.as_str()).open(&mut open).default_width(520.0).collapsible(false).show(ctx, |ui| {
+            ui.label("Some parts did not map exactly onto the screens:");
+            for n in notes { ui.label(format!("- {n}")); }
+        });
+        if !open { self.notes = None; }
+    }
+
+    /// The screens' own commands for the palette: (id, label).
+    fn commands(&self, ok: bool) -> Vec<(String, String)> {
+        let mut v: Vec<(&str, &str)> = vec![
+            ("calib:model", "Setup: Model"), ("calib:data", "Setup: Data"), ("calib:connect", "Setup: Connect data to model"),
+            ("calib:petab", "PEtab view: the problem as built"),
+        ];
+        if ok {
+            v.extend([("calib:fit", "Fit workspace"), ("calib:run", "Fit: Run"), ("calib:stop", "Fit: Stop"), ("calib:suggest", "Fit: Suggest parameters to estimate"),
+                      ("calib:profiles", "Uncertainty: Check with profiles"), ("calib:bootstrap", "Uncertainty: Run the bootstrap"),
+                      ("calib:report", "Results: Save report..."), ("calib:tab0", "Fit: Results tab"), ("calib:tab1", "Fit: Uncertainty tab"),
+                      ("calib:tab2", "Fit: Predict tab"), ("calib:tab3", "Fit: Runs tab")]);
+        }
+        v.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    /// Do one of the screens' own commands. Returns false if `id` is not one (it is the host's).
+    fn run_command(&mut self, id: &str, ok: bool) -> bool {
+        let step = |s: &mut Self, st: Step| { s.mode = Mode::Setup; s.setup.step = st; };
+        let fit = |s: &mut Self, a: FitAction| { if ok { s.mode = Mode::Fit; s.fit.pending = Some(a); } };
+        match id {
+            "calib:model" => step(self, Step::Model),
+            "calib:data" => step(self, Step::Data),
+            "calib:connect" => step(self, Step::Connect),
+            "calib:petab" => self.mode = Mode::Petab,
+            "calib:fit" => if ok { self.mode = Mode::Fit },
+            "calib:run" => fit(self, FitAction::Run),
+            "calib:stop" => fit(self, FitAction::Stop),
+            "calib:suggest" => fit(self, FitAction::Suggest),
+            "calib:profiles" => fit(self, FitAction::Profiles),
+            "calib:bootstrap" => fit(self, FitAction::Bootstrap),
+            "calib:report" => fit(self, FitAction::Report),
+            t if t.starts_with("calib:tab") => fit(self, FitAction::Tab(t[9..].parse().unwrap_or(0))),
+            _ => return false,
+        }
+        true
     }
 
     fn summary_line(&self) -> String {

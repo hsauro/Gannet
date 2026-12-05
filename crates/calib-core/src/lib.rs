@@ -12,6 +12,7 @@ pub mod data;
 pub mod demo;
 pub mod job;
 pub mod model;
+pub mod petab;
 pub mod project;
 pub mod report;
 pub mod uncertainty;

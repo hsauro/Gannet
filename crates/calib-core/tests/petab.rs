@@ -1,0 +1,91 @@
+//! M4: PEtab export and import. A project exported and imported again gives the same problem size and the same
+//! fit; the tables are readable by the engine's own PEtab reader.
+
+use calib_core::petab::{export, import};
+use calib_core::{Effort, FitEvent, FitJob, Measure, ModelInfo, NoiseChoice, Project, ReadOut, compile, demo};
+use std::time::{Duration, Instant};
+
+fn fit(p: &Project) -> (calib_core::Compiled, calib_core::FitSummary) {
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    let c = compile(p, &info).unwrap();
+    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough, 4, || {});
+    let t0 = Instant::now();
+    loop {
+        for e in job.poll() {
+            match e { FitEvent::Finished(s) => return (c, s), FitEvent::Failed(m) => panic!("fit failed: {m}"), _ => {} }
+        }
+        assert!(t0.elapsed() < Duration::from_secs(300));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn value(c: &calib_core::Compiled, s: &calib_core::FitSummary, id: &str) -> f64 {
+    let k = c.free.iter().position(|f| f.id == id).unwrap_or_else(|| panic!("{id} not estimated"));
+    c.free[k].unscale(s.theta[k])
+}
+
+fn round_trip(p: &Project, tag: &str) -> (Project, Vec<String>) {
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    let c = compile(p, &info).unwrap();
+    let dir = std::env::temp_dir().join(format!("calib_petab_{tag}_{}", std::process::id()));
+    export(&c, &dir).unwrap();
+    let back = import(&dir.join("problem.yaml")).unwrap_or_else(|e| panic!("import: {e}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    (back.project, back.notes)
+}
+
+#[test]
+fn time_course_round_trip() {
+    let mut p = demo::example_project().unwrap();
+    for q in &mut p.params { q.estimate = true; }
+    let (q, notes) = round_trip(&p, "tc");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(calib_core::model::is_sbml(&q.model));
+    assert_eq!(q.datasets.len(), 1);
+    let d = &q.datasets[0];
+    assert_eq!(d.measured().map(|c| c.target.as_str()).collect::<Vec<_>>(), vec!["S1", "S2"]);
+    assert!(d.measured().all(|c| c.noise == NoiseChoice::Constant));
+    assert!(q.params.iter().filter(|x| x.id.starts_with('k')).all(|x| x.estimate));
+    let (c1, s1) = fit(&p);
+    let (c2, s2) = fit(&q);
+    assert_eq!(c1.def.measurements.len(), c2.def.measurements.len());
+    assert!((s1.nllh - s2.nllh).abs() < 1e-3, "{} vs {}", s1.nllh, s2.nllh);
+    assert!((value(&c1, &s1, "k1") / value(&c2, &s2, "k1") - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn dose_response_round_trip() {
+    let mut p = demo::example_dose_response().unwrap();
+    for q in &mut p.params { if ["kon", "Km", "koff"].contains(&q.id.as_str()) { q.estimate = true; } }
+    let (q, notes) = round_trip(&p, "dr");
+    // the doses become one data set each (a PEtab condition each), read at steady state, errors from a column
+    assert!(q.datasets.iter().any(|d| d.readout == ReadOut::SteadyState));
+    assert!(q.datasets.iter().flat_map(|d| d.measured()).any(|c| c.noise == NoiseChoice::FromColumn));
+    let (c1, s1) = fit(&p);
+    let (c2, s2) = fit(&q);
+    assert_eq!(c1.def.measurements.len(), c2.def.measurements.len(), "notes: {notes:?}");
+    assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {} (notes: {notes:?})", s1.nllh, s2.nllh);
+    for id in ["kon", "Km", "koff"] { assert!((value(&c1, &s1, id) / value(&c2, &s2, id) - 1.0).abs() < 0.02, "{id}"); }
+}
+
+#[test]
+fn scale_factor_round_trip() {
+    let mut p = demo::example_project().unwrap();
+    for q in &mut p.params { q.estimate = true; }
+    let d = &mut p.datasets[0];
+    for v in d.columns[1].values.iter_mut().flatten() { *v *= 50.0; }
+    d.columns[1].measure = Measure::Scaled;
+    for v in d.columns[2].values.iter_mut().flatten() { *v += 3.0; }
+    d.columns[2].measure = Measure::ScaledWithBackground;
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    p.sync_params(&info);
+    let (q, notes) = round_trip(&p, "sf");
+    assert!(notes.is_empty(), "{notes:?}");
+    let ms: Vec<Measure> = q.datasets[0].measured().map(|c| c.measure).collect();
+    assert_eq!(ms, vec![Measure::Scaled, Measure::ScaledWithBackground]);
+    let (c1, s1) = fit(&p);
+    let (c2, s2) = fit(&q);
+    assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {}", s1.nllh, s2.nllh);
+    let g2 = c2.free.iter().find(|f| f.label.contains("scale factor")).unwrap().id.clone();
+    assert!((value(&c1, &s1, "scale__S1__Time_course") / value(&c2, &s2, &g2) - 1.0).abs() < 0.01);
+}

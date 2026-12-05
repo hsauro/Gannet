@@ -57,27 +57,70 @@ impl App {
         }
     }
 
+    fn import_petab(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("PEtab problem", &["yaml", "yml"]).pick_file() else { return };
+        match calib_core::petab::import(&path) {
+            Ok(imp) => { self.calib.set_imported(imp); self.path = None; self.message = None; }
+            Err(e) => self.message = Some(format!("PEtab import: {e}")),
+        }
+    }
+
+    fn export_petab(&mut self) {
+        let Some(dir) = rfd::FileDialog::new().set_title("Folder for the PEtab files").pick_folder() else { return };
+        self.message = match self.calib.export_petab(&dir) {
+            Ok(notes) if notes.is_empty() => Some(format!("PEtab problem written to {} (problem.yaml)", dir.display())),
+            Ok(notes) => Some(format!("PEtab problem written to {}. {}", dir.display(), notes.join(" "))),
+            Err(e) => Some(format!("PEtab export: {e}")),
+        };
+    }
+
+    fn example(&mut self, k: usize) {
+        let make = [calib_core::demo::example_project, calib_core::demo::example_dose_response][k.min(1)];
+        match make() {
+            Ok(p) => { self.calib.set_project(p); self.path = None; }
+            Err(e) => self.message = Some(e),
+        }
+    }
+
+    /// The host's commands for the palette: (id, label).
+    fn commands() -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = [
+            ("new", "File: New project"), ("open", "File: Open project..."), ("save", "File: Save"), ("saveas", "File: Save as..."),
+            ("ex0", "File: Open example: time course"), ("ex1", "File: Open example: dose response"),
+            ("import", "File: Import PEtab..."), ("export", "File: Export PEtab..."),
+        ].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        v.extend(THEMES.iter().enumerate().map(|(k, (n, _))| (format!("theme{k}"), format!("Theme: {n}"))));
+        v
+    }
+
+    fn command(&mut self, id: &str) {
+        match id {
+            "new" => { self.calib.set_project(Project::new()); self.path = None; }
+            "open" => self.open(),
+            "save" => self.save(false),
+            "saveas" => self.save(true),
+            "ex0" => self.example(0),
+            "ex1" => self.example(1),
+            "import" => self.import_petab(),
+            "export" => self.export_petab(),
+            t if t.starts_with("theme") => self.theme = t[5..].parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+
     fn menu(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.menu_button("File", |ui| {
-                if ui.button("New").clicked() { self.calib.set_project(Project::new()); self.path = None; ui.close(); }
-                if ui.button("Open...").clicked() { ui.close(); self.open(); }
-                let examples: [(&str, fn() -> Result<Project, String>); 2] = [
-                    ("Open example: time course", calib_core::demo::example_project),
-                    ("Open example: dose response", calib_core::demo::example_dose_response),
-                ];
-                for (label, make) in examples {
-                    if ui.button(label).clicked() {
-                        ui.close();
-                        match make() {
-                            Ok(p) => { self.calib.set_project(p); self.path = None; }
-                            Err(e) => self.message = Some(e),
-                        }
-                    }
-                }
+                if ui.button("New").clicked() { ui.close(); self.command("new"); }
+                if ui.button("Open...").clicked() { ui.close(); self.command("open"); }
+                if ui.button("Open example: time course").clicked() { ui.close(); self.command("ex0"); }
+                if ui.button("Open example: dose response").clicked() { ui.close(); self.command("ex1"); }
                 ui.separator();
-                if ui.button("Save").clicked() { ui.close(); self.save(false); }
-                if ui.button("Save as...").clicked() { ui.close(); self.save(true); }
+                if ui.button("Save").clicked() { ui.close(); self.command("save"); }
+                if ui.button("Save as...").clicked() { ui.close(); self.command("saveas"); }
+                ui.separator();
+                if ui.button("Import PEtab...").clicked() { ui.close(); self.command("import"); }
+                if ui.button("Export PEtab...").clicked() { ui.close(); self.command("export"); }
             });
             if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -113,7 +156,7 @@ impl eframe::App for App {
         ui.reset_style();
         egui::Panel::top("app_menu").frame(egui::Frame::NONE.fill(pal.card).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.menu(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8))).show(ui, |ui| {
-            self.calib.show(ui, &mut editor);
+            if let Some(id) = self.calib.show(ui, &mut editor, &Self::commands()) { self.command(&id); }
         });
         self.update_title(ui.ctx());
     }

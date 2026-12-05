@@ -55,3 +55,9 @@ or resampled, with histograms); Predict extends a run in time or to a new dose
 with a 95% band from the Fisher information or the bootstrap; Runs keeps every
 fit (saved with the project) to compare or reuse as start values; Save report
 writes a one-page HTML report with inline plots.
+
+M4 (expert features): File > Import PEtab (v1 or v2; the model stays SBML, and
+anything that does not map onto the screens is listed) and Export PEtab (v1
+tables, model and YAML of the problem as built); the PEtab view shows those tables
+read-only; the command palette (Ctrl+K or Ctrl+Shift+P, or the Commands button)
+reaches every action, the host's included (open, save, examples, PEtab, themes).

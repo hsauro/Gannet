@@ -74,13 +74,47 @@ pub struct FitWorkspace {
     pub(crate) show_corr: bool,
     /// Runs ticked for comparison (indices into project.runs).
     pub(crate) runs_sel: Vec<usize>,
+    /// An action the command palette asked for, done on the next frame.
+    pub(crate) pending: Option<FitAction>,
 }
+
+/// What the command palette can ask the Fit workspace to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FitAction { Run, Stop, Suggest, Profiles, Bootstrap, Report, Tab(usize) }
 
 impl FitWorkspace {
     /// Each data set's share of the total error at the last fit (empty before one).
     pub fn shares(&self) -> Vec<(usize, f64)> { self.result.as_ref().map_or(vec![], |r| r.shares.clone()) }
 
     fn running(&self) -> bool { self.job.as_ref().is_some_and(|j| j.0.is_running()) }
+
+    /// Start a fit of the compiled project (Run, or the command palette).
+    pub(crate) fn start_run(&mut self, ctx: &egui::Context, project: &Project, compiled: &Option<Result<Arc<Compiled>, String>>, rev: u64) {
+        if self.running() { return; }
+        let Some(Ok(c)) = compiled else { self.message = Some("Fix the red items in Setup first.".into()); return };
+        if !project.params.iter().any(|p| p.estimate) { self.message = Some("Tick at least one parameter to estimate.".into()); return; }
+        self.seed += 1;
+        self.message = None;
+        let wake = ctx.clone();
+        let effort = Effort::ALL[project.effort.min(2)];
+        self.job = Some((FitJob::spawn(c.problem.clone(), c.start_theta(), effort, self.seed, move || wake.request_repaint()), c.clone()));
+        (self.job_rev, self.job_effort) = (rev, project.effort);
+        (self.profile_task, self.boot_task) = (None, None);
+    }
+
+    /// Do what the command palette asked. Returns true if the project changed.
+    fn act(&mut self, a: FitAction, ctx: &egui::Context, project: &mut Project, info: &ModelInfo, compiled: &Option<Result<Arc<Compiled>, String>>, rev: u64) -> bool {
+        match a {
+            FitAction::Run => self.start_run(ctx, project, compiled, rev),
+            FitAction::Stop => { if let Some((j, _)) = &self.job { j.cancel(); } }
+            FitAction::Suggest => return self.suggest(project, info),
+            FitAction::Profiles => { self.tab = 1; self.start_profiles(ctx); }
+            FitAction::Bootstrap => { self.tab = 1; self.start_bootstrap(ctx); }
+            FitAction::Report => self.save_report(project),
+            FitAction::Tab(t) => self.tab = t,
+        }
+        false
+    }
 
     /// Collect what the fit, profile and bootstrap threads finished. Returns true if the project changed (a run
     /// was recorded).
@@ -134,6 +168,7 @@ impl FitWorkspace {
     pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, compiled: Option<Result<Arc<Compiled>, String>>,
                 rev: u64, issues: &[Issue]) -> bool {
         let mut changed = self.poll(ui.ctx(), project);
+        if let Some(a) = self.pending.take() { changed |= self.act(a, &ui.ctx().clone(), project, info, &compiled, rev); }
         if self.ranges_factor == 0.0 { self.ranges_factor = 100.0; }
         if self.boot_n == 0 { (self.boot_n, self.boot_parametric) = (200, true); }
         egui::Panel::left("calib_left").resizable(true).default_size(520.0).min_size(420.0).show(ui, |ui| {
@@ -255,7 +290,7 @@ impl FitWorkspace {
         changed
     }
 
-    fn suggest(&mut self, project: &mut Project, info: &ModelInfo) -> bool {
+    pub(crate) fn suggest(&mut self, project: &mut Project, info: &ModelInfo) -> bool {
         match calib_core::suggest(project, info) {
             Err(e) => { self.note = Some(format!("Suggest failed: {e}")); false }
             Ok(s) => {
@@ -350,15 +385,7 @@ impl FitWorkspace {
                 let ready = ticked && blocking.is_empty() && matches!(compiled, Some(Ok(_)));
                 let why = if !ticked { Some("Tick at least one parameter to estimate") } else if !blocking.is_empty() { Some("Fix the red items first") } else { None };
                 if ui.add(Button::new("Run").accent(Accent::Blue).min_width(72.0).enabled(ready).disabled_reason(why)).clicked() {
-                    if let Some(Ok(c)) = &compiled {
-                        self.seed += 1;
-                        self.message = None;
-                        let wake = ui.ctx().clone();
-                        let effort = Effort::ALL[project.effort.min(2)];
-                        self.job = Some((FitJob::spawn(c.problem.clone(), c.start_theta(), effort, self.seed, move || wake.request_repaint()), c.clone()));
-                        (self.job_rev, self.job_effort) = (rev, project.effort);
-                        (self.profile_task, self.boot_task) = (None, None);
-                    }
+                    self.start_run(ui.ctx(), project, &compiled, rev);
                 }
             }
         });

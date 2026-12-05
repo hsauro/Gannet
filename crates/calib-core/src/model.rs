@@ -3,7 +3,10 @@
 
 use roadrunner_nitro::rr::RoadRunner;
 
-/// A model read from Antimony.
+/// The model text is SBML rather than Antimony.
+pub fn is_sbml(text: &str) -> bool { text.trim_start().starts_with('<') }
+
+/// A model read from Antimony (or SBML).
 #[derive(Clone, Debug)]
 pub struct ModelInfo {
     pub sbml: String,
@@ -15,9 +18,10 @@ pub struct ModelInfo {
 }
 
 impl ModelInfo {
+    /// A model from Antimony text, or from SBML (text starting with '<', as a PEtab import brings).
     pub fn from_antimony(text: &str) -> Result<ModelInfo, String> {
         if text.trim().is_empty() { return Err("The model is empty.".into()); }
-        let sbml = crate::antimony_to_sbml(text)?;
+        let sbml = if is_sbml(text) { text.to_string() } else { crate::antimony_to_sbml(text)? };
         let (_, info) = roadrunner_nitro::sbml::from_sbml(&sbml).map_err(|e| e.to_string())?;
         let val = |id: &String| info.values.get(id).copied().unwrap_or(f64::NAN);
         let fixed = |id: &String| info.changing.contains(id) || info.ia.iter().any(|(s, _)| s == id);

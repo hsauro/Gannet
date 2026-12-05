@@ -489,8 +489,12 @@ fn param_def(id: &str, s: &crate::project::ParamSetting, estimate: bool, value: 
         let (lb, ub, log) = if s.range_ok() { (s.lower, s.upper, s.log) } else { (value / 100.0, value * 100.0, true) };
         ParamDef { id: id.into(), scale: if log { Scale::Log10 } else { Scale::Lin }, lb, ub, nominal: s.start.clamp(lb, ub), estimate: true, prior: None }
     } else {
-        // held at its start value; a box around it that is always valid
+        // held at its start value: the user's range when it is valid and holds it (so PEtab shows it), else a box
+        // around it that is always valid
         let v = s.start;
+        if s.range_ok() && v >= s.lower && v <= s.upper {
+            return ParamDef { id: id.into(), scale: if s.log { Scale::Log10 } else { Scale::Lin }, lb: s.lower, ub: s.upper, nominal: v, estimate: false, prior: None };
+        }
         ParamDef { id: id.into(), scale: Scale::Lin, lb: v - v.abs() - 1.0, ub: v + v.abs() + 1.0, nominal: v, estimate: false, prior: None }
     }
 }

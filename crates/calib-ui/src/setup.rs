@@ -10,7 +10,7 @@ use elegance::{Button, ButtonSize, Checkbox};
 use std::sync::Arc;
 
 pub struct Setup {
-    step: Step,
+    pub(crate) step: Step,
     /// Selected data set (Data and Connect).
     sel: usize,
     paste_open: bool,
@@ -130,6 +130,9 @@ impl Setup {
         };
         ui.colored_label(egui::Color32::from_rgb(0x3f, 0xb9, 0x50),
                          format!("Model OK: {} species, {} parameters that can be estimated.", info.species.len(), info.params.len()));
+        if calib_core::model::is_sbml(&project.model) {
+            ui.weak("This model is SBML (from a PEtab import). It is fitted as it is; to work on it as Antimony, open it in Hwacha.");
+        }
         ui.add_space(8.0);
         ui.strong("Quick simulation");
         ui.horizontal(|ui| {

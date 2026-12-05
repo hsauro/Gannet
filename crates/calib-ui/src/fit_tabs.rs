@@ -10,6 +10,24 @@ use elegance::{Accent, Button, ButtonSize, Checkbox};
 use std::sync::atomic::Ordering;
 
 impl FitWorkspace {
+    /// Profile every estimated model parameter (not the noise levels) of the last fit.
+    pub(crate) fn start_profiles(&mut self, ctx: &egui::Context) {
+        let Some(r) = &self.result else { self.message = Some("Run a fit first.".into()); return };
+        if self.profile_task.as_ref().is_some_and(|t| t.is_running()) { return; }
+        let (c, theta, wake) = (r.compiled.clone(), r.summary.theta.clone(), ctx.clone());
+        let which: Vec<usize> = c.free.iter().enumerate().filter(|(_, f)| f.kind == ParamKind::Model).map(|(k, _)| k).collect();
+        self.profile_task = Some(Task::spawn(move |cb| profiles(&c, &theta, &which, cb), move || wake.request_repaint()));
+    }
+
+    /// Bootstrap the last fit with the chosen number and kind of replicates.
+    pub(crate) fn start_bootstrap(&mut self, ctx: &egui::Context) {
+        let Some(r) = &self.result else { self.message = Some("Run a fit first.".into()); return };
+        if self.boot_task.as_ref().is_some_and(|t| t.is_running()) { return; }
+        let (c, theta, wake) = (r.compiled.clone(), r.summary.theta.clone(), ctx.clone());
+        let (n, par, seed) = (self.boot_n.max(10), self.boot_parametric, r.seed);
+        self.boot_task = Some(Task::spawn(move |cb| run_bootstrap(&c, &theta, n, par, seed, cb), move || wake.request_repaint()));
+    }
+
     /// Notes on strongly correlated parameters, and the correlation matrix on request.
     pub(crate) fn correlation(&mut self, ui: &mut egui::Ui) {
         let Some(r) = &self.result else { return };
@@ -56,18 +74,13 @@ impl FitWorkspace {
 
     pub(crate) fn uncertainty(&mut self, ui: &mut egui::Ui, project: &Project) {
         let Some(r) = &self.result else { ui.label("Run a fit first. Its uncertainty is checked here."); return };
-        let (c, theta) = (r.compiled.clone(), r.summary.theta.clone());
+        let c = r.compiled.clone();
         let ctx = ui.ctx().clone();
 
         ui.strong("Profile likelihoods");
         ui.weak("Each parameter is moved step by step while the others are re-fitted. Where the fit gets clearly worse, the 95% interval ends. \
                  This replaces the quick verdicts with more reliable ones.");
-        // the ticked model parameters (not noise levels)
-        let which: Vec<usize> = c.free.iter().enumerate().filter(|(_, f)| f.kind == ParamKind::Model).map(|(k, _)| k).collect();
-        task_row(ui, &mut self.profile_task, "Check with profiles", || {
-            let (c, theta, which, wake) = (c.clone(), theta.clone(), which.clone(), ctx.clone());
-            Task::spawn(move |cb| profiles(&c, &theta, &which, cb), move || wake.request_repaint())
-        }, "walks");
+        if task_row(ui, &self.profile_task, "Check with profiles", "walks") { self.start_profiles(&ctx); }
         if let Some(p) = self.result.as_ref().and_then(|r| r.profiles.as_ref()) {
             if let Some(d) = p.better { ui.colored_label(ui.visuals().warn_fg_color, format!("A profile found a fit {} better than this one: run a more thorough fit.", num(d))); }
             let dark = ui.visuals().dark_mode;
@@ -105,11 +118,7 @@ impl FitWorkspace {
                 ui.selectable_value(&mut self.boot_parametric, false, "resampled");
             });
         });
-        let (n, par, seed) = (self.boot_n, self.boot_parametric, self.result.as_ref().map_or(0, |r| r.seed));
-        task_row(ui, &mut self.boot_task, "Run the bootstrap", || {
-            let (c, theta, wake) = (c.clone(), theta.clone(), ctx.clone());
-            Task::spawn(move |cb| run_bootstrap(&c, &theta, n, par, seed, cb), move || wake.request_repaint())
-        }, "replicates");
+        if task_row(ui, &self.boot_task, "Run the bootstrap", "replicates") { self.start_bootstrap(&ctx); }
         if let Some(b) = self.result.as_ref().and_then(|r| r.boot.as_ref()) {
             ui.weak(format!("{} replicates used{}.", b.n_used, if b.n_failed > 0 { format!(", {} failed", b.n_failed) } else { String::new() }));
             let dark = ui.visuals().dark_mode;
@@ -280,8 +289,9 @@ impl FitWorkspace {
 
 fn short(s: &str) -> String { if s.chars().count() > 14 { format!("{}...", s.chars().take(12).collect::<String>()) } else { s.to_string() } }
 
-/// "Start" button, or progress and Stop while the task runs.
-fn task_row<T: Send + 'static>(ui: &mut egui::Ui, task: &mut Option<Task<T>>, label: &str, start: impl FnOnce() -> Task<T>, unit: &str) {
+/// "Start" button (returns true when clicked), or progress and Stop while the task runs.
+fn task_row<T: Send + 'static>(ui: &mut egui::Ui, task: &Option<Task<T>>, label: &str, unit: &str) -> bool {
+    let mut start = false;
     ui.horizontal(|ui| match task.as_ref().filter(|t| t.is_running()) {
         Some(t) => {
             let (d, n) = (t.progress.starts_done.load(Ordering::Relaxed), t.progress.starts_total.load(Ordering::Relaxed));
@@ -290,6 +300,7 @@ fn task_row<T: Send + 'static>(ui: &mut egui::Ui, task: &mut Option<Task<T>>, la
             let stop = ui.add(Button::new(if t.is_cancelled() { "Stopping" } else { "Stop" }).accent(Accent::Red).size(ButtonSize::Small));
             if stop.clicked() { t.cancel(); }
         }
-        None => { if ui.add(Button::new(label).accent(Accent::Blue).size(ButtonSize::Small)).clicked() { *task = Some(start()); } }
+        None => { start = ui.add(Button::new(label).accent(Accent::Blue).size(ButtonSize::Small)).clicked(); }
     });
+    start
 }
