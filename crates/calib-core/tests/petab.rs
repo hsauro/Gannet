@@ -302,8 +302,14 @@ fn changes_during_a_run() {
     // the other data set (no changes) is unaffected
     let c = compile(&p, &info).unwrap();
     assert!(c.def.sbml.contains("__petab_experiment"));
-    // PEtab round trip: the same fit
+    // PEtab round trip: the change comes back as a change (not as model events), and the same fit
     let (q, notes) = round_trip(&p, "changes");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(!q.model.contains("__petab_period_"), "the period events leave the model");
+    let back: Vec<_> = q.datasets.iter().flat_map(|d| d.changes.iter()).collect();
+    assert_eq!(back.len(), 1);
+    assert_eq!((back[0].time, back[0].set.target.as_str(), back[0].set.value, back[0].set.unknown), (4.0, "L", 0.0, false));
+    assert!(q.datasets.iter().all(|d| d.conditions.iter().all(|c| c.target != "__petab_experiment")));
     let (_, s1) = fit(&p);
     let (_, s2) = fit(&q);
     assert!((s1.nllh - s2.nllh).abs() < 1e-2, "{} vs {} ({notes:?})", s1.nllh, s2.nllh);
@@ -311,4 +317,47 @@ fn changes_during_a_run() {
     p.datasets[k].changes[0].set = CondSetting::unknown("L");
     p.sync_params(&info);
     assert!(p.params.iter().any(|q| q.shown().contains("at time 4")), "{:?}", p.params.iter().map(|q| q.shown()).collect::<Vec<_>>());
+    // ... and it comes back from PEtab as an unknown change
+    for x in &mut p.params { if x.shown().contains("at time 4") { x.estimate = true; } }
+    let (q, notes) = round_trip(&p, "changes_u");
+    assert!(notes.is_empty(), "{notes:?}");
+    let back: Vec<_> = q.datasets.iter().flat_map(|d| d.changes.iter()).collect();
+    assert!(back.len() == 1 && back[0].set.unknown, "{back:?}");
+    assert!(q.params.iter().any(|x| x.shown().contains("at time 4") && x.estimate));
+}
+
+#[test]
+fn petab_v2_periods_import_as_changes() {
+    // a genuine PEtab v2 problem: a decay whose k1 is raised to 2 at t = 5 (a second period of experiment e1)
+    let dir = std::env::temp_dir().join(format!("calib_petab_v2_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ant = "model decay\n compartment C = 1\n species S1 in C, S2 in C\n J1: S1 -> S2; k1*S1\n J2: S2 -> ; k2*S2\n S1 = 10; S2 = 0\n k1 = 0.5; k2 = 0.2\nend";
+    std::fs::write(dir.join("model.xml"), calib_core::antimony_to_sbml(ant).unwrap()).unwrap();
+    let mut meas = String::from("observableId\texperimentId\ttime\tmeasurement\tobservableParameters\tnoiseParameters\n");
+    for (t, v) in [(0.0, 10.0), (1.0, 6.1), (2.0, 3.7), (4.0, 1.4), (6.0, 0.2), (8.0, 0.01)] { meas += &format!("obsA\te1\t{t}\t{v}\t\t\n"); }
+    let files = [
+        ("problem.yaml", "format_version: 2.0.0\nparameter_files: [parameters.tsv]\nmodel_files:\n  m:\n    location: model.xml\n    language: sbml\n\
+            condition_files: [conditions.tsv]\nexperiment_files: [experiments.tsv]\nobservable_files: [observables.tsv]\nmeasurement_files: [measurements.tsv]\n".to_string()),
+        ("parameters.tsv", "parameterId\tlowerBound\tupperBound\tnominalValue\testimate\nk1\t0.01\t10\t0.5\ttrue\nk2\t0.01\t10\t0.2\ttrue\n".to_string()),
+        ("conditions.tsv", "conditionId\ttargetId\ttargetValue\nchg\tk1\t2\n".to_string()),
+        ("experiments.tsv", "experimentId\ttime\tconditionId\ne1\t0\t\ne1\t5\tchg\n".to_string()),
+        ("observables.tsv", "observableId\tobservableFormula\tnoiseFormula\tnoiseDistribution\nobsA\tS1\t0.2\tnormal\n".to_string()),
+        ("measurements.tsv", meas),
+    ];
+    for (f, s) in &files { std::fs::write(dir.join(f), s).unwrap(); }
+    let engine_def = roadrunner_nitro::fit::petab::load(&dir.join("problem.yaml")).unwrap();
+    let back = import(&dir.join("problem.yaml")).unwrap_or_else(|e| panic!("import: {e}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(back.notes.is_empty(), "{:?}", back.notes);
+    let q = back.project;
+    assert!(!q.model.contains("__petab_period_"));
+    let ch: Vec<_> = q.datasets.iter().flat_map(|d| d.changes.iter()).collect();
+    assert_eq!(ch.len(), 1, "{ch:?}");
+    assert_eq!((ch[0].time, ch[0].set.target.as_str(), ch[0].set.value), (5.0, "k1", 2.0));
+    // the same objective as the engine's own reading of the problem, at the same values
+    let info = ModelInfo::from_antimony(&q.model).unwrap();
+    let c = compile(&q, &info).unwrap();
+    let p0 = roadrunner_nitro::fit::Problem::new(engine_def).unwrap();
+    let (e0, e1) = (p0.evaluate(&p0.nominal(), false, false).unwrap(), c.problem.evaluate(&c.start_theta(), false, false).unwrap());
+    assert!((e0.nllh - e1.nllh).abs() < 1e-6 * (1.0 + e0.nllh.abs()), "{} vs {}", e0.nllh, e1.nllh);
 }

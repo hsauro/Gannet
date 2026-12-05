@@ -9,6 +9,7 @@ use crate::compile::Compiled;
 use crate::data::{Column, CondSetting, Dataset, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 use crate::model::ModelInfo;
 use crate::project::{ParamSetting, PriorSetting, Project, cond_unknown_id, scale_group_ids, scale_ids};
+use roadrunner_nitro::fit::petab2::EXPERIMENT_PAR;
 use roadrunner_nitro::fit::{Measurement, ParamDef, ProblemDef, Scale, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -225,7 +226,8 @@ fn map_conds(ov: &[(String, Value)], cname: &str, dname: &str, group: Option<&st
              cond_uses: &HashMap<&str, usize>, carry: &mut Vec<(String, String)>, notes: &mut Vec<String>) -> Vec<CondSetting> {
     let mut out = vec![];
     for (target, v) in ov {
-        if Some(target.as_str()) == skip { continue; }
+        // the experiment number of PEtab v2 periods: held as the data set's changes during runs
+        if Some(target.as_str()) == skip || target == EXPERIMENT_PAR { continue; }
         match v {
             Value::Num(x) if x.is_nan() => {}
             Value::Num(x) => out.push(CondSetting::known(target, *x)),
@@ -245,14 +247,73 @@ fn map_conds(ov: &[(String, Value)], cname: &str, dname: &str, group: Option<&st
     out
 }
 
+/// One change of a PEtab v2 period: (time, target, value; None for a formula the screens cannot hold).
+type PeriodChange = (f64, String, Option<Value>);
+
+/// The PEtab v2 periods after the first, as the engine's import writes them: model events `__petab_period_k`,
+/// triggered by `time >= t` and `__petab_experiment == j`. Returns (experiment j -> its changes) and the model
+/// without those events (the screens hold them as changes during runs, and compiling adds them back). A model
+/// without such events comes back unchanged; one whose period events do not read as expected is left whole.
+fn take_periods(sbml: &str) -> (HashMap<usize, Vec<PeriodChange>>, String) {
+    use sbml_io::{Math, Number, Op};
+    let mut out: HashMap<usize, Vec<PeriodChange>> = HashMap::new();
+    if !sbml.contains("__petab_period_") { return (out, sbml.to_string()); }
+    let Ok(read) = sbml_io::read(sbml) else { return (out, sbml.to_string()) };
+    let mut doc = read.document;
+    let Some(m) = doc.model.as_mut() else { return (out, sbml.to_string()) };
+    let num = |x: &Math| match x {
+        Math::Number { value: Number::Real(v), .. } => Some(*v),
+        Math::Number { value: Number::Integer(v), .. } => Some(*v as f64),
+        Math::Number { value: Number::ENotation(a, e), .. } => Some(a * 10f64.powi(*e as i32)),
+        Math::Number { value: Number::Rational(a, b), .. } => Some(*a as f64 / *b as f64),
+        _ => None,
+    };
+    // the trigger: time >= t and experiment == j (in either order)
+    let read_trigger = |t: &Math| -> Option<(f64, usize)> {
+        let Math::Apply(Op::And, args) = t else { return None };
+        let (mut time, mut exp) = (None, None);
+        for a in args {
+            match a {
+                Math::Apply(Op::Geq, v) if v.len() == 2 && matches!(v[0], Math::Symbol(_)) => time = num(&v[1]),
+                Math::Apply(Op::Eq, v) if v.len() == 2 && matches!(&v[0], Math::Ident(id) if id == EXPERIMENT_PAR) => exp = num(&v[1]).map(|x| x as usize),
+                _ => {}
+            }
+        }
+        Some((time?, exp?))
+    };
+    for ev in m.events.iter().filter(|e| e.id.as_deref().is_some_and(|i| i.starts_with("__petab_period_"))) {
+        let Some((t, j)) = ev.trigger.as_ref().and_then(|tr| tr.math.as_ref()).and_then(read_trigger) else { return (HashMap::new(), sbml.to_string()) };
+        for a in &ev.assignments {
+            let v = match &a.math {
+                Some(Math::Ident(id)) => Some(Value::Par(id.clone())),
+                Some(x) => num(x).map(Value::Num),
+                None => None,
+            };
+            out.entry(j).or_default().push((t, a.variable.clone(), v));
+        }
+    }
+    // the targets the engine made non-constant for the events are constant again, unless a model event or rule
+    // still changes them
+    let targets: Vec<String> = out.values().flatten().map(|c| c.1.clone()).collect();
+    m.events.retain(|e| !e.id.as_deref().is_some_and(|i| i.starts_with("__petab_period_")));
+    m.parameters.retain(|p| p.id != EXPERIMENT_PAR);
+    let still: Vec<String> = m.events.iter().flat_map(|e| e.assignments.iter().map(|a| a.variable.clone()))
+        .chain(m.rules.iter().filter_map(|r| r.variable().map(str::to_string))).collect();
+    for p in m.parameters.iter_mut().filter(|p| targets.contains(&p.id) && !still.contains(&p.id)) { p.constant = Some(true); }
+    for c in m.compartments.iter_mut().filter(|c| targets.contains(&c.id) && !still.contains(&c.id)) { c.constant = Some(true); }
+    (out, sbml_io::write(&doc))
+}
+
 pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
     let mut notes: Vec<String> = vec![];
-    let info = ModelInfo::from_antimony(&def.sbml).map_err(|e| format!("The PEtab model could not be read: {e}"))?;
+    // PEtab v2 periods after the first: changes during runs, out of the model
+    let (periods, model) = take_periods(&def.sbml);
+    let info = ModelInfo::from_antimony(&model).map_err(|e| format!("The PEtab model could not be read: {e}"))?;
     let species = info.species_ids();
     let pdef: HashMap<&str, &ParamDef> = def.params.iter().map(|p| (p.id.as_str(), p)).collect();
     let cond: HashMap<&str, &Vec<(String, Value)>> = def.conditions.iter().map(|(id, ov)| (id.as_str(), ov)).collect();
     let mut project = Project::new();
-    project.model = def.sbml.clone();
+    project.model = model.clone();
     // settings to copy onto generated parameters once they exist: (our id, PEtab parameter)
     let mut carry: Vec<(String, String)> = vec![];
     // estimated error parameters: (data set index, column, measured quantity, PEtab parameter)
@@ -272,6 +333,9 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         for (_, v) in ov.iter() {
             if let Value::Par(p) = v { *cond_uses.entry(p.as_str()).or_default() += 1; }
         }
+    }
+    for list in periods.values() {
+        for (_, _, v) in list { if let Some(Value::Par(p)) = v { *cond_uses.entry(p.as_str()).or_default() += 1; } }
     }
     let units = regroup(&groups, &cond, &info);
     let empty: Vec<(String, Value)> = vec![];
@@ -395,6 +459,20 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
         // the conditions every member shares (an input's own value is in its column)
         let own = cond.get(c.as_str()).copied().unwrap_or(&empty);
         d.conditions = map_conds(own, c, &dname, None, input, &pdef, &cond_uses, &mut carry, &mut notes);
+        // its experiment's periods: changes during each run
+        if let Some(j) = own.iter().find(|x| x.0 == EXPERIMENT_PAR).and_then(|x| match x.1 { Value::Num(j) => Some(j as usize), _ => None }) {
+            for (t, target, v) in periods.get(&j).map_or(&vec![], |v| v) {
+                let set = match v {
+                    Some(v) => {
+                        let one = [(target.clone(), v.clone())];
+                        let g = crate::compile::change_group(*t);
+                        map_conds(&one, c, &dname, Some(&g), None, &pdef, &cond_uses, &mut carry, &mut notes).pop()
+                    }
+                    None => { notes.push(format!("{dname}: the change of {target} at time {t} is a formula, which the screens cannot hold; left out.")); None }
+                };
+                if let Some(set) = set { d.changes.push(crate::data::TimedChange { time: *t, set }); }
+            }
+        }
         if !pre.is_empty() {
             d.start = if u.baseline_preeq { StartChoice::AtRestBaseline } else if pre == c { StartChoice::AtRestOwn } else {
                 // at rest under another condition: its values, as differences from the model

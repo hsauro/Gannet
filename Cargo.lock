@@ -273,6 +273,7 @@ dependencies = [
  "antimony-rs",
  "rayon",
  "roadrunner_nitro",
+ "sbml-io",
  "serde",
  "serde_json",
 ]
