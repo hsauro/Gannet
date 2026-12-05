@@ -32,6 +32,8 @@ pub struct Calibration {
     info: Result<ModelInfo, String>,
     info_for: String,
     issues: Vec<Issue>,
+    /// Scale factors whose initial guess the program set (id, value): guessed again while the user leaves them.
+    auto_scales: Vec<(String, f64)>,
     issues_rev: u64,
     /// The project compiled at `compiled.0` (None: not yet, or Setup has errors).
     compiled: Option<(u64, Result<Arc<Compiled>, String>)>,
@@ -51,7 +53,7 @@ impl Default for Calibration {
 impl Calibration {
     pub fn new(project: Project) -> Self {
         let mut c = Calibration {
-            project, rev: 1, saved_rev: 1, info: Err(String::new()), info_for: "\u{0}".into(), issues: vec![], issues_rev: 0,
+            project, rev: 1, saved_rev: 1, info: Err(String::new()), info_for: "\u{0}".into(), issues: vec![], auto_scales: vec![], issues_rev: 0,
             compiled: None, mode: Mode::Setup, setup: setup::Setup::default(), fit: fit::FitWorkspace::default(),
             palette: palette::Palette::default(), petab_tab: 0, notes: None,
         };
@@ -91,6 +93,16 @@ impl Calibration {
             self.info_for = self.project.model.clone();
             if let Ok(info) = &self.info {
                 let species = info.species_ids();
+                // data imported before the model had its roles guessed without the model's names (a dose column L
+                // taken for the time): guess again while every role is still a guess, the user has chosen none
+                let params = info.param_ids();
+                for d in &mut self.project.datasets {
+                    if d.columns.iter().all(|c| c.guessed) {
+                        let mut again = d.clone();
+                        again.guess_roles(&species, &params);
+                        if again.columns.iter().zip(&d.columns).any(|(a, b)| a.role != b.role) { *d = again; }
+                    }
+                }
                 for d in &mut self.project.datasets {
                     for c in d.columns.iter_mut().filter(|c| c.role == calib_core::Role::Measured && c.target.is_empty()) {
                         c.target = calib_core::data::match_species(&c.name, &species).unwrap_or_default();
@@ -103,6 +115,16 @@ impl Calibration {
             if let Ok(info) = &self.info {
                 let before = self.project.params.clone();
                 self.project.sync_params(info);
+                // a scale factor still at its default starts at the ratio of its data to the model, not at 1 (once
+                // the model gives something to compare, e.g. after the dose is set)
+                let ours = &self.auto_scales;
+                if self.project.params.iter().any(|p| p.label.as_deref().is_some_and(|l| l.contains(" scale factor"))
+                    && (p.start == 1.0 || ours.iter().any(|o| o.0 == p.id && o.1 == p.start))) {
+                    for (id, s) in calib_core::guess_scales(&mut self.project, info, ours) {
+                        self.auto_scales.retain(|o| o.0 != id);
+                        self.auto_scales.push((id, s));
+                    }
+                }
                 if before != self.project.params { self.rev += 1; }
             }
             self.issues = calib_core::check(&self.project, &self.info);
@@ -149,7 +171,20 @@ impl Calibration {
                 if m != before { self.mode = if m == 1 && ok { Mode::Fit } else { Mode::Setup }; }
                 ui.add_space(12.0);
                 if ok { ui.weak(self.summary_line()); }
-                else { ui.colored_label(ui.visuals().warn_fg_color, "Fix the red items in Setup to open Fit."); }
+                else {
+                    // name the first thing to fix and where, rather than send the user looking for red
+                    let first = self.issues.iter().find(|i| i.level == Level::Error && i.step != Step::Fit);
+                    let text = match first {
+                        Some(i) => {
+                            let step = match i.step { Step::Model => "1 Model", Step::Data => "2 Data", _ => "3 Connect" };
+                            let more = self.issues.iter().filter(|i| i.level == Level::Error && i.step != Step::Fit).count() - 1;
+                            let more = if more > 0 { format!(" ({more} more)") } else { String::new() };
+                            format!("To open Fit: {} (step {step}){more}", i.text.trim_end_matches('.'))
+                        }
+                        None => "Fix the red items in Setup to open Fit.".into(),
+                    };
+                    ui.colored_label(ui.visuals().warn_fg_color, text);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(elegance::Button::new("Commands (Ctrl+K)").size(elegance::ButtonSize::Small).outline()).clicked() { self.palette.toggle(); }
                     let label = if self.mode == Mode::Petab { "Close PEtab view" } else { "PEtab view" };

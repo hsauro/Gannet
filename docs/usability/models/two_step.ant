@@ -1,0 +1,9 @@
+// Two-step decay: S1 -> S2 -> (degraded)
+model two_step
+    compartment C = 1
+    species S1 in C, S2 in C
+    J1: S1 -> S2; k1*S1
+    J2: S2 -> ; k2*S2
+    S1 = 10; S2 = 0
+    k1 = 1; k2 = 1
+end

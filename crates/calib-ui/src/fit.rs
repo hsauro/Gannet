@@ -93,6 +93,12 @@ pub struct FitWorkspace {
     pub(crate) pending: Option<FitAction>,
     /// Why Run could not start, shown under the Run row until the cause is fixed.
     run_hint: Option<RunHint>,
+    /// Run once the project has been recompiled (Run pressed with nothing ticked, then "Suggest and run").
+    run_queued: bool,
+    /// Run although only measurement parameters (scale factors, backgrounds, errors) are ticked.
+    run_anyway: bool,
+    /// Setup's warnings, repeated on the Results tab: a user who goes straight from the data to Fit sees them too.
+    setup_warnings: Vec<String>,
     /// The plot under the fit plot: residuals, profiles or bootstrap, and its options.
     pub(crate) lower: crate::lower_plot::LowerState,
 }
@@ -103,7 +109,7 @@ enum RunHint { NothingTicked, Blocked(String) }
 
 /// What the command palette can ask the Fit workspace to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FitAction { Run, Stop, Suggest, Profiles, Bootstrap, Report, Settings, Tab(usize) }
+pub enum FitAction { Run, Stop, Suggest, SuggestAndRun, Profiles, Bootstrap, Report, Settings, Tab(usize) }
 
 impl FitWorkspace {
     /// Each data set's share of the total error at the last fit (empty before one).
@@ -114,7 +120,9 @@ impl FitWorkspace {
     /// Start a fit of the compiled project (Run, or the command palette).
     pub(crate) fn start_run(&mut self, ctx: &egui::Context, project: &Project, compiled: &Option<Result<Arc<Compiled>, String>>, rev: u64) {
         if self.running() { return; }
-        if !project.params.iter().any(|p| p.estimate) { self.run_hint = Some(RunHint::NothingTicked); return; }
+        // only scale factors, backgrounds or error parameters ticked: the model itself would not be fitted
+        let model_ticked = project.params.iter().any(|p| p.estimate && !p.nuisance());
+        if !model_ticked && !std::mem::take(&mut self.run_anyway) { self.run_hint = Some(RunHint::NothingTicked); return; }
         if let Some(p) = project.params.iter().find(|p| p.estimate && !p.range_ok()) {
             self.run_hint = Some(RunHint::Blocked(format!("{} is ticked but has no usable range. Click its range in the grid to set one.", p.shown())));
             return;
@@ -141,6 +149,7 @@ impl FitWorkspace {
             FitAction::Run => self.start_run(ctx, project, compiled, rev),
             FitAction::Stop => { if let Some((j, _)) = &self.job { j.cancel(); } }
             FitAction::Suggest => return self.suggest(project, info),
+            FitAction::SuggestAndRun => { self.run_hint = None; self.run_queued = true; return self.suggest(project, info); }
             FitAction::Profiles => { self.tab = TAB_UNCERTAINTY; self.start_profiles(ctx); }
             FitAction::Bootstrap => { self.tab = TAB_UNCERTAINTY; self.start_bootstrap(ctx); }
             FitAction::Report => self.save_report(project),
@@ -206,11 +215,17 @@ impl FitWorkspace {
     pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, compiled: Option<Result<Arc<Compiled>, String>>,
                 rev: u64, issues: &[Issue]) -> bool {
         let mut changed = self.poll(ui.ctx(), project);
+        self.setup_warnings = issues.iter().filter(|i| i.level == calib_core::Level::Warning).map(|i| i.text.clone()).collect();
+        // a run asked for together with Suggest starts the frame after, on the recompiled project
+        if self.pending.is_none() && std::mem::take(&mut self.run_queued) { self.pending = Some(FitAction::Run); }
         if let Some(a) = self.pending.take() { changed |= self.act(a, &ui.ctx().clone(), project, info, &compiled, rev); }
         if self.ranges_factor == 0.0 { self.ranges_factor = 100.0; }
         if self.boot_n == 0 { (self.boot_n, self.boot_parametric) = (200, true); }
         egui::Panel::left("calib_left").resizable(true).default_size(780.0).min_size(460.0).show(ui, |ui| {
-            egui::Panel::bottom("calib_params").resizable(true).default_size(460.0).min_size(220.0).show(ui, |ui| {
+            // before the first fit the Results tab holds two lines, so the grid takes most of the height; after it,
+            // the results need the room (each state keeps its own size when the user drags the divider)
+            let (id, size) = if self.result.is_none() { ("calib_params_fresh", ui.available_height() * 0.72) } else { ("calib_params", 460.0) };
+            egui::Panel::bottom(id).resizable(true).default_size(size).min_size(330.0).show(ui, |ui| {
                 changed |= self.parameters(ui, project, info, compiled.clone(), rev, issues);
             });
             egui::CentralPanel::default().show(ui, |ui| { changed |= self.tabs(ui, project, rev); });
@@ -236,6 +251,12 @@ impl FitWorkspace {
     }
 
     fn results(&mut self, ui: &mut egui::Ui, project: &Project, rev: u64) {
+        if !self.setup_warnings.is_empty() {
+            let warn = ui.visuals().warn_fg_color;
+            ui.colored_label(warn, egui::RichText::new("Check in Setup:").strong());
+            for w in &self.setup_warnings { ui.colored_label(warn, format!("- {w}")); }
+            ui.add_space(6.0);
+        }
         if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); ui.add_space(6.0); }
         if self.running() { ui.label("Fitting. The plot shows the best fit found so far."); return; }
         let Some(r) = &self.result else {
@@ -320,7 +341,11 @@ impl FitWorkspace {
             stat_chip(ui, "AICc", aicc, "AIC corrected for small data sets. Prefer it to AIC when there are fewer than about 40 measurements per parameter.");
             stat_chip(ui, "BIC", bic, "Bayesian information criterion: penalises parameters more than AIC as the data grow. Lower is better.");
         });
-        ui.weak(format!("{} measurements, {} estimated parameters, {:.1} s. More on the Statistics and Estimates tabs.", n, k, s.elapsed.as_secs_f64()));
+        // the header counts the parameters ticked; the errors the program estimates are counted apart, so the two agree
+        let errs = r.compiled.free.iter().filter(|f| f.kind == ParamKind::Noise).count();
+        let what = if errs == 0 { format!("{k} estimated parameters") }
+            else { format!("{} parameters and {errs} {} estimated", k - errs, if errs == 1 { "error level" } else { "error levels" }) };
+        ui.weak(format!("{n} measurements, {what}, {:.1} s. More on the Statistics and Estimates tabs.", s.elapsed.as_secs_f64()));
         ui.add_space(6.0);
         self.correlation(ui);
         if ui.add(Button::new("Save report...").size(ButtonSize::Small).outline()).on_hover_text("A one-page HTML report of this fit").clicked() {
@@ -333,8 +358,9 @@ impl FitWorkspace {
         let running = self.running();
         let mut changed = false;
         ui.add_space(6.0);
-        ui.heading("Parameters");
         ui.horizontal_wrapped(|ui| {
+            ui.heading("Parameters");
+            ui.add_space(8.0);
             let small = |t: &str| Button::new(t).size(ButtonSize::Small).outline();
             if ui.add(small("Suggest").enabled(!running)).on_hover_text("Tick the parameters the data can inform").clicked() {
                 changed |= self.suggest(project, info);
@@ -355,41 +381,47 @@ impl FitWorkspace {
             }
             let r = ui.add(small("Set ranges...").enabled(!running));
             if r.clicked() { (self.ranges_open, self.ranges_pos) = (true, Some(r.rect.left_bottom() + egui::vec2(0.0, 4.0))); }
-        });
-        if let Some(n) = &self.note { ui.weak(n); }
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter").desired_width(140.0));
+            ui.add_space(8.0);
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter").desired_width(110.0));
             ui.add(Checkbox::new(&mut self.ticked_first, "Ticked first"));
         });
-        ui.add_space(4.0);
+        if let Some(n) = &self.note { ui.weak(n); }
+        ui.add_space(2.0);
         egui::Panel::bottom("calib_run_row").show(ui, |ui| { changed |= self.run_row(ui, project, compiled, rev, issues); });
         egui::CentralPanel::default().show(ui, |ui| { changed |= self.param_grid(ui, project, running); });
         changed
     }
 
     pub(crate) fn suggest(&mut self, project: &mut Project, info: &ModelInfo) -> bool {
-        match calib_core::suggest(project, info) {
+        match calib_core::suggest_pick(project, info) {
             Err(e) => { self.note = Some(format!("Suggest failed: {e}")); false }
             Ok(s) => {
-                let max = s.first().map_or(0.0, |x| x.1);
-                let pick = |score: f64| score >= 1.0 && score >= 0.01 * max;
+                let shown = |project: &Project, id: &str| project.param(id).map_or(id.to_string(), |p| p.shown().to_string());
                 let mut yes = vec![];
-                let mut no = vec![];
-                for (id, score) in &s {
+                for (id, score) in &s.picked {
                     let Some(p) = project.params.iter_mut().find(|p| &p.id == id) else { continue };
-                    if pick(*score) {
-                        p.estimate = true;
-                        if !p.range_ok() && p.start > 0.0 { (p.lower, p.upper, p.log) = (p.start / 100.0, p.start * 100.0, true); }
-                        yes.push(format!("{} ({})", p.shown(), if *score > 10.0 { "strong effect" } else { "clear effect" }));
-                    } else {
-                        no.push(p.shown().to_string());
+                    p.estimate = true;
+                    if !p.range_ok() && p.start > 0.0 { (p.lower, p.upper, p.log) = (p.start / 100.0, p.start * 100.0, true); }
+                    yes.push(format!("{} ({})", p.shown(), if *score > 10.0 { "strong effect" } else { "clear effect" }));
+                }
+                // a parameter the data cannot tell apart from those ticked stays unticked, and is said so
+                for (id, _) in &s.overlaps { if let Some(p) = project.params.iter_mut().find(|p| &p.id == id) { p.estimate = false; } }
+                let mut parts = vec![if yes.is_empty() { "No parameter has a clear effect on the data at the initial guesses.".to_string() }
+                                     else { format!("Ticked: {}.", yes.join(", ")) }];
+                // the parameters the data cannot tell apart from those ticked, said once
+                match s.overlaps.as_slice() {
+                    [] => {}
+                    [(id, with)] if with.len() == 1 => parts.push(format!(
+                        "Not ticked: {}, which the data cannot tell apart from {} (only a combination of the two is known). To estimate it, untick {} or set it from other measurements.",
+                        shown(project, id), shown(project, &with[0]), shown(project, &with[0]))),
+                    many => {
+                        let names: Vec<String> = many.iter().map(|o| shown(project, &o.0)).collect();
+                        parts.push(format!("Not ticked: {}, which the data cannot tell apart from those ticked (only combinations are known).", join_and(&names)));
                     }
                 }
-                self.note = Some(match (yes.is_empty(), no.is_empty()) {
-                    (true, _) => "No parameter has a clear effect on the data at the initial guesses.".into(),
-                    (false, true) => format!("Ticked: {}.", yes.join(", ")),
-                    (false, false) => format!("Ticked: {}. Little effect on the data: {}.", yes.join(", "), no.join(", ")),
-                });
+                let weak: Vec<String> = s.weak.iter().map(|w| shown(project, w)).collect();
+                if !weak.is_empty() && !yes.is_empty() { parts.push(format!("Little effect on the data: {}.", weak.join(", "))); }
+                self.note = Some(parts.join(" "));
                 true
             }
         }
@@ -488,7 +520,7 @@ impl FitWorkspace {
         let mut changed = false;
         let blocking: Vec<&Issue> = issues.iter().filter(|i| i.step == Step::Fit && i.level == Level::Error).collect();
         for i in &blocking { ui.colored_label(ui.visuals().error_fg_color, &i.text); }
-        let ticked = project.params.iter().any(|p| p.estimate);
+        let ticked = project.params.iter().any(|p| p.estimate && !p.nuisance());
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             // the number of starts, beside Run: 1 for a quick look, then more to check it is the best fit
@@ -528,10 +560,15 @@ impl FitWorkspace {
                     ui.set_width(ui.available_width());
                     match h {
                         RunHint::NothingTicked => {
+                            let some = project.params.iter().any(|p| p.estimate);
                             ui.colored_label(warn, egui::RichText::new("Choose what to estimate first.").strong());
-                            ui.label("Tick one or more parameters in the Est column above, or let the program pick the ones your data can inform.");
+                            if some { ui.label("Only scale factors, backgrounds or error parameters are ticked, so the model's own parameters would stay as they are. Tick the ones to estimate in the Est column above, or let the program pick the ones your data can inform."); }
+                            else { ui.label("Tick one or more parameters in the Est column above, or let the program pick the ones your data can inform."); }
                             ui.horizontal(|ui| {
-                                if ui.add(Button::new("Suggest for me").accent(Accent::Blue).size(ButtonSize::Small)).clicked() { self.pending = Some(FitAction::Suggest); }
+                                if ui.add(Button::new("Suggest and run").accent(Accent::Blue).size(ButtonSize::Small))
+                                    .on_hover_text("Tick the parameters the data can inform, then run the fit").clicked() { self.pending = Some(FitAction::SuggestAndRun); }
+                                if some && ui.add(Button::new("Run anyway").size(ButtonSize::Small).outline())
+                                    .on_hover_text("Fit only what is ticked, the model as it is").clicked() { (self.run_anyway, self.run_hint, self.pending) = (true, None, Some(FitAction::Run)); }
                                 if ui.add(Button::new("Dismiss").size(ButtonSize::Small).outline()).clicked() { self.run_hint = None; }
                             });
                         }
@@ -820,5 +857,14 @@ pub(crate) fn quick_unavailable(c: &Compiled, e: &str) -> String {
         "No quick verdicts: they need priors of the normal or uniform kind. Check with profiles (Uncertainty tab) gives the intervals and verdicts.".into()
     } else {
         format!("No quick verdicts: {e}")
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn join_and(v: &[String]) -> String {
+    match v {
+        [] => String::new(),
+        [a] => a.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }

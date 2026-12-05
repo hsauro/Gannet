@@ -198,8 +198,12 @@ impl Setup {
         let mut remove = false;
         egui::Panel::bottom("calib_data_preview").resizable(true).default_size(260.0).show(ui, |ui| {
             let (label, pts) = calib_core::compile::preview_points(d);
+            // doses on a log axis when they span a wide range, as the fit plot shows them
+            let xs: Vec<f64> = pts.iter().flat_map(|s| s.1.iter().map(|p| p[0])).collect();
+            let (lo, hi) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(0.0, f64::max));
+            let log = label != "time" && lo > 0.0 && hi / lo >= 20.0;
             let series: Vec<PlotSeries> = pts.into_iter().map(|(n, p)| PlotSeries { sd: vec![None; p.len()], name: n, data: p, curve: vec![] }).collect();
-            plots::fit_plot(ui, "calib_data_plot", ui.available_height(), &series, &XAxis { label, log: false }, "value");
+            plots::fit_plot(ui, "calib_data_plot", ui.available_height(), &series, &XAxis { label, log }, "value");
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -282,7 +286,8 @@ impl Setup {
                shares: &[(usize, f64)]) -> bool {
         let mut changed = false;
         let species = info.as_ref().map(|i| i.species_ids()).unwrap_or_default();
-        let settable = info.as_ref().map(|i| i.settable()).unwrap_or_default();
+        // each quantity a condition can set, with its value in the model (a new condition starts from it)
+        let settable: Vec<(String, String, f64)> = info.as_ref().map(|i| i.settable().into_iter().map(|(id, l)| { let v = i.value_of(&id).unwrap_or(0.0); (id, l, v) }).collect()).unwrap_or_default();
         ui.heading("Connect data to model");
         if project.datasets.is_empty() { ui.label("Import data first (step 2)."); return false; }
         self.sel = self.sel.min(project.datasets.len() - 1);
@@ -314,8 +319,9 @@ impl Setup {
                 ui.add_space(4.0);
                 ui.strong(&d.name);
                 ui.add_space(6.0);
-                // B. what was different: from two data sets on (one data set has nothing to contrast with)
-                if several || !d.conditions.is_empty() { changed |= self.conditions_line(ui, d, sel, &summary, &settable, &shares); }
+                // B. what was different from the model: with one data set too, since an experiment is often run at a
+                // setting the model does not have (the ligand at 10 where the model has 0)
+                changed |= self.conditions_line(ui, d, sel, &summary, &settable, &shares);
                 changed |= inputs_and_groups(ui, d, sel, &settable, &shares);
                 // C. how runs start and when values are read
                 if d.needs_start_line() || d.time_column().is_none() || d.start == StartChoice::AtRestOther { changed |= start_readout_line(ui, d, sel, &settable, &shares); }
@@ -327,7 +333,11 @@ impl Setup {
                     if ui.add(Button::new("Something changes during the run (a dose added later, a washout)...").size(ButtonSize::Small).outline())
                         .on_hover_text("Set a model quantity to a new value at a time during each run of this data set").clicked() {
                         let t = d.time_column().and_then(|c| c.values.iter().flatten().copied().filter(|t| *t > 0.0).reduce(f64::min)).unwrap_or(1.0);
-                        d.changes.push(TimedChange { time: t, set: CondSetting::known("", 0.0) });
+                        // most often the quantity set for the run goes back to the model's value (a washout)
+                        let set = d.conditions.iter().find(|c| !c.target.is_empty() && !c.unknown)
+                            .and_then(|c| settable.iter().find(|s| s.0 == c.target))
+                            .map_or_else(|| CondSetting::known("", 0.0), |s| CondSetting::known(&s.0, s.2));
+                        d.changes.push(TimedChange { time: t, set });
                         changed = true;
                     }
                 }
@@ -336,14 +346,17 @@ impl Setup {
         changed
     }
 
-    fn conditions_line(&mut self, ui: &mut egui::Ui, d: &mut Dataset, sel: usize, summary: &str, settable: &[(String, String)], shares: &[(String, String)]) -> bool {
+    fn conditions_line(&mut self, ui: &mut egui::Ui, d: &mut Dataset, sel: usize, summary: &str, settable: &[(String, String, f64)], shares: &[(String, String)]) -> bool {
         let mut changed = false;
         let open = self.cond_open.contains(&sel) || !d.conditions.is_empty();
         ui.horizontal(|ui| {
             ui.label("Conditions:");
             ui.label(if d.conditions.is_empty() { "same as the model" } else { summary });
             if !open && ui.add(Button::new("Change...").size(ButtonSize::Small).outline()).on_hover_text("Was anything different in this run?").clicked() {
+                // open with the first row ready to fill in
                 self.cond_open.push(sel);
+                d.conditions.push(CondSetting::known("", 0.0));
+                changed = true;
             }
         });
         if open {
@@ -358,14 +371,16 @@ impl Setup {
 }
 
 /// Editable rows "[quantity] was [value] [ ] unknown - estimate it [remove]", and an Add button.
-fn cond_rows(ui: &mut egui::Ui, salt: (&str, usize, String), conds: &mut Vec<CondSetting>, settable: &[(String, String)], shares: &[(String, String)]) -> bool {
+fn cond_rows(ui: &mut egui::Ui, salt: (&str, usize, String), conds: &mut Vec<CondSetting>, settable: &[(String, String, f64)], shares: &[(String, String)]) -> bool {
     let mut changed = false;
     let mut remove = None;
     for (k, c) in conds.iter_mut().enumerate() {
         ui.horizontal_wrapped(|ui| {
             let shown = settable.iter().find(|s| s.0 == c.target).map_or_else(|| if c.target.is_empty() { "(choose)".into() } else { c.target.clone() }, |s| s.1.clone());
             egui::ComboBox::from_id_salt((salt.0, salt.1, salt.2.clone(), k)).selected_text(shown).width(150.0).show_ui(ui, |ui| {
-                for (id, label) in settable { changed |= ui.selectable_value(&mut c.target, id.clone(), label).changed(); }
+                for (id, label, v) in settable {
+                    if ui.selectable_value(&mut c.target, id.clone(), label).changed() { if !c.unknown { c.value = *v; } changed = true; }
+                }
             });
             ui.label("was");
             changed |= value_unknown_share(ui, (salt.0, salt.1, salt.2.clone(), k), c, shares);
@@ -404,7 +419,7 @@ fn value_unknown_share(ui: &mut egui::Ui, salt: (&str, usize, String, usize), c:
 }
 
 /// Changes during each run: "at time [4], [L] becomes [0]" rows, and + Add a change. Returns true if they changed.
-fn change_rows(ui: &mut egui::Ui, sel: usize, changes: &mut Vec<TimedChange>, settable: &[(String, String)], shares: &[(String, String)]) -> bool {
+fn change_rows(ui: &mut egui::Ui, sel: usize, changes: &mut Vec<TimedChange>, settable: &[(String, String, f64)], shares: &[(String, String)]) -> bool {
     let mut changed = false;
     let mut remove = None;
     for (k, ch) in changes.iter_mut().enumerate() {
@@ -414,7 +429,9 @@ fn change_rows(ui: &mut egui::Ui, sel: usize, changes: &mut Vec<TimedChange>, se
             let c = &mut ch.set;
             let shown = settable.iter().find(|s| s.0 == c.target).map_or_else(|| if c.target.is_empty() { "(choose)".into() } else { c.target.clone() }, |s| s.1.clone());
             egui::ComboBox::from_id_salt(("calib_change", sel, k)).selected_text(shown).width(150.0).show_ui(ui, |ui| {
-                for (id, label) in settable { changed |= ui.selectable_value(&mut c.target, id.clone(), label).changed(); }
+                for (id, label, v) in settable {
+                    if ui.selectable_value(&mut c.target, id.clone(), label).changed() { if !c.unknown { c.value = *v; } changed = true; }
+                }
             });
             ui.label("becomes");
             changed |= value_unknown_share(ui, ("calib_change_v", sel, String::new(), k), c, shares);
@@ -432,7 +449,7 @@ fn change_rows(ui: &mut egui::Ui, sel: usize, changes: &mut Vec<TimedChange>, se
 
 /// "Column EGF_ngml sets [EGF, starting amount] times [0.16]" for each Input column, and per-group conditions
 /// for a Group column.
-fn inputs_and_groups(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &[(String, String)], shares: &[(String, String)]) -> bool {
+fn inputs_and_groups(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &[(String, String, f64)], shares: &[(String, String)]) -> bool {
     let mut changed = false;
     for (k, c) in d.columns.iter_mut().enumerate().filter(|(_, c)| c.role == Role::Input) {
         ui.horizontal(|ui| {
@@ -442,7 +459,7 @@ fn inputs_and_groups(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &
             let shown = settable.iter().find(|s| s.0 == c.sets).map_or_else(|| "(choose)".to_string(), |s| s.1.clone());
             let text = if c.sets.is_empty() { egui::RichText::new(shown).color(ui.visuals().error_fg_color) } else { egui::RichText::new(shown) };
             egui::ComboBox::from_id_salt(("calib_sets", sel, k)).selected_text(text).width(200.0).show_ui(ui, |ui| {
-                for (id, label) in settable { changed |= ui.selectable_value(&mut c.sets, id.clone(), label).changed(); }
+                for (id, label, _) in settable { changed |= ui.selectable_value(&mut c.sets, id.clone(), label).changed(); }
             });
             ui.label("times");
             changed |= ui.add(egui::DragValue::new(&mut c.factor).speed(0.01).range(1e-12..=1e12)).on_hover_text("Unit conversion from the lab's units to the model's").changed();
@@ -463,7 +480,7 @@ fn inputs_and_groups(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &
 }
 
 /// "Before each run, the system [is at rest, with the inputs at 0]. Values are read [at each time point]."
-fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &[(String, String)], shares: &[(String, String)]) -> bool {
+fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &[(String, String, f64)], shares: &[(String, String)]) -> bool {
     let mut changed = false;
     ui.add_space(4.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {

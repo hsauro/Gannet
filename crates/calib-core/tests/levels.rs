@@ -1,7 +1,7 @@
 //! M2, levels 1 to 3 without a UI, on the receptor example: a dose response read at steady state (Input column,
 //! errors from a column, runs start at rest) and a time course with the condition L = 10.
 
-use calib_core::{CondSetting, Effort, FitEvent, FitJob, Level, ModelInfo, NoiseChoice, Project, ReadOut, StartChoice, check, compile, condition_summaries, demo, suggest};
+use calib_core::{CondSetting, Effort, FitEvent, FitJob, Level, ModelInfo, NoiseChoice, Project, ReadOut, StartChoice, check, compile, condition_summaries, demo, suggest, suggest_pick, value_in_name};
 use std::time::{Duration, Instant};
 
 fn finish(job: &mut FitJob) -> calib_core::FitSummary {
@@ -60,6 +60,67 @@ fn dose_response_and_time_course_fit_together() {
     assert_eq!(curves[0].2.len(), 80);
     // the dose curve rises with L
     assert!(curves[0].2.last().unwrap()[1] > curves[0].2[0][1] + 0.3);
+}
+
+#[test]
+fn a_data_set_that_leaves_an_input_at_the_model_value_is_flagged() {
+    let mut p = demo::example_dose_response().unwrap();
+    let info = ModelInfo::from_antimony(&p.model);
+    let flagged = |p: &Project| check(p, &info).into_iter().filter(|i| i.level == Level::Warning && i.text.contains("L is not set here")).map(|i| i.text).collect::<Vec<_>>();
+    assert!(flagged(&p).is_empty(), "the time course sets L = 10: {:?}", flagged(&p));
+    p.datasets[1].conditions.clear();
+    let w = flagged(&p);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("the model's L = 0") && w[0].contains("Its name suggests L = 10"), "{}", w[0]);
+    for (name, v) in [("time_course_L10", Some("10")), ("L = 0.5", Some("0.5")), ("L-2 run", Some("2")), ("Lig10", None), ("EL10", None), ("no value L", None)] {
+        assert_eq!(value_in_name(name, "L").as_deref(), v, "{name}");
+    }
+}
+
+#[test]
+fn a_model_stuck_at_zero_under_the_data_is_flagged_and_groups_preview_apart() {
+    let mut p = demo::example_dose_response().unwrap();
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    let names: Vec<String> = p.datasets.iter().map(|d| d.name.clone()).collect();
+    let c = compile(&p, &info).unwrap();
+    assert!(c.scale_warnings(&c.start_theta(), &names).is_empty());
+    p.datasets[1].conditions.clear();
+    let c = compile(&p, &info).unwrap();
+    let w = c.scale_warnings(&c.start_theta(), &names);
+    assert!(w.iter().any(|w| w.contains("stays at 0")), "{w:?}");
+    let csv = "L,line,Rp
+1,wt,0.4
+10,wt,0.75
+1,ko,0.15
+10,ko,0.45
+";
+    let mut d = calib_core::Dataset::parse(csv, "Lines", "t").unwrap();
+    d.guess_roles(&info.species_ids(), &info.param_ids());
+    let (x, series) = calib_core::compile::preview_points(&d);
+    assert_eq!(x, "L");
+    assert_eq!(series.iter().map(|s| (s.0.as_str(), s.1.len())).collect::<Vec<_>>(), vec![("Rp (wt)", 2), ("Rp (ko)", 2)]);
+}
+
+#[test]
+fn suggest_leaves_out_settings_and_what_the_data_cannot_separate() {
+    // a dose response read at steady state fixes kon / koff, not each one; L is the dose
+    let mut p = demo::example_dose_response().unwrap();
+    p.datasets.truncate(1);
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    let s = suggest_pick(&p, &info).unwrap();
+    let picked: Vec<&str> = s.picked.iter().map(|x| x.0.as_str()).collect();
+    assert!(!picked.contains(&"L"), "{s:?}");
+    assert!(picked.contains(&"Km"), "{s:?}");
+    assert_eq!(picked.iter().filter(|x| ["kon", "koff"].contains(x)).count(), 1, "{s:?}");
+    let (left, with) = &s.overlaps[0];
+    assert!(["kon", "koff"].contains(&left.as_str()) && with.iter().any(|w| ["kon", "koff"].contains(&w.as_str())), "{s:?}");
+    // with the time course as well, all three can be told apart
+    let p = demo::example_dose_response().unwrap();
+    let s = suggest_pick(&p, &info).unwrap();
+    let mut picked: Vec<&str> = s.picked.iter().map(|x| x.0.as_str()).collect();
+    picked.sort();
+    assert_eq!(picked, vec!["Km", "koff", "kon"], "{s:?}");
+    assert!(s.overlaps.is_empty(), "{s:?}");
 }
 
 #[test]

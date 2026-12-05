@@ -28,6 +28,31 @@ pub struct Issue { pub step: Step, pub level: Level, pub text: String }
 
 fn issue(step: Step, level: Level, text: impl Into<String>) -> Issue { Issue { step, level, text: text.into() } }
 
+/// Whether every run of a data set sets `x`: an input column, a condition, or a condition in every group.
+fn sets_everywhere(d: &Dataset, x: &str) -> bool {
+    let has = |cs: &[CondSetting]| cs.iter().any(|c| c.target == x);
+    if d.inputs().any(|c| c.sets == x) || has(&d.conditions) { return true; }
+    let groups = d.group_values();
+    !groups.is_empty() && groups.iter().all(|g| has(d.group_conditions(g)))
+}
+
+/// A value for `x` written in a data set's name: "time_course_L10", "L = 10", "L-0.5" give 10, 10 and 0.5.
+pub fn value_in_name(name: &str, x: &str) -> Option<String> {
+    let b = name.as_bytes();
+    let word = |i: usize| i < b.len() && (b[i].is_ascii_alphanumeric());
+    let mut from = 0;
+    while let Some(k) = name[from..].find(x) {
+        let (s, mut e) = (from + k, from + k + x.len());
+        from = s + 1;
+        if (s > 0 && word(s - 1) && b[s - 1].is_ascii_alphabetic()) || (e < b.len() && b[e].is_ascii_alphabetic()) { continue; }
+        while e < b.len() && matches!(b[e], b' ' | b'_' | b'=' | b'-' | b':') { e += 1; }
+        let v: String = name[e..].chars().take_while(|ch| ch.is_ascii_digit() || *ch == '.').collect();
+        let v = v.trim_end_matches('.');
+        if !v.is_empty() && v.parse::<f64>().is_ok() { return Some(v.to_string()); }
+    }
+    None
+}
+
 /// Everything wrong or guessed, per step. An Error blocks the fit.
 pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> {
     let mut out = vec![];
@@ -45,6 +70,23 @@ pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> 
     };
     let have_model = info.is_ok();
     let estimated = |id: &str| project.param(id).is_some_and(|p| p.estimate && !p.generated());
+    // a quantity one data set varies as an input is an experimental setting: a data set that does not set it runs
+    // with the model's value, which is rarely what was done (a time course "at L = 10" left at the model's L = 0)
+    for (_, d) in project.enabled() {
+        let mut warned: Vec<&str> = vec![];
+        for (_, e) in project.enabled() {
+            for c in e.inputs().filter(|c| !c.sets.is_empty()) {
+                let x = c.sets.as_str();
+                if std::ptr::eq(d, e) || warned.contains(&x) || sets_everywhere(d, x) { continue; }
+                warned.push(x);
+                let model = info.as_ref().ok().and_then(|i| i.value_of(x)).map_or(String::new(), |v| format!(" = {}", crate::num(v)));
+                let hint = value_in_name(&d.name, x).map_or(String::new(), |v| format!(" Its name suggests {x} = {v}."));
+                out.push(issue(Step::Connect, Level::Warning, format!(
+                    "{}: {x} is not set here, though {} varies it, so these runs use the model's {x}{model}. If {x} was different in this experiment, set it under Conditions.{hint}",
+                    d.name, e.name)));
+            }
+        }
+    }
     for (_, d) in project.enabled() {
         let n = &d.name;
         match (d.readout, d.time_column().is_some()) {
@@ -738,15 +780,19 @@ impl Compiled {
         let mut out = vec![];
         let mut seen: Vec<(usize, String)> = vec![];
         for (si, s) in self.series.iter().enumerate() {
-            if s.free_scale || seen.contains(&(s.dataset, s.column.clone())) { continue; }
+            if seen.contains(&(s.dataset, s.column.clone())) { continue; }
             let med = |v: Vec<f64>| { let mut v: Vec<f64> = v.into_iter().filter(|x| x.is_finite()).collect(); v.sort_by(f64::total_cmp); v.get(v.len() / 2).copied().unwrap_or(0.0) };
             let idx: Vec<usize> = self.series.iter().enumerate().filter(|(_, t)| t.dataset == s.dataset && t.column == s.column).map(|(k, _)| k).collect();
             let data = med(idx.iter().flat_map(|&k| self.series[k].points.iter().map(|p| p[1].abs())).collect());
             let model = med(self.meas_series.iter().zip(&y).filter(|(i, _)| idx.contains(i)).map(|(_, v)| v.abs()).collect());
             seen.push((s.dataset, s.column.clone()));
             let _ = si;
-            if data > 0.0 && model > 0.0 && (data / model > 100.0 || model / data > 100.0) {
-                let name = names.get(s.dataset).map_or("", String::as_str);
+            let name = names.get(s.dataset).map_or("", String::as_str);
+            // a model that stays at (about) 0 under clearly non-zero data is usually missing a condition (a dose)
+            let flat = self.meas_series.iter().zip(&y).filter(|(i, _)| idx.contains(i)).all(|(_, v)| v.abs() <= 1e-6 * data);
+            if data > 0.0 && flat {
+                out.push(format!("{name}: the model's {} stays at 0 while the data do not. Was something different in this experiment (a dose, a stimulus)? Set it under Conditions.", s.target));
+            } else if !s.free_scale && data > 0.0 && model > 0.0 && (data / model > 100.0 || model / data > 100.0) {
                 out.push(format!("{name}: {} is about {}x the model's {}. Is a unit conversion or a scale factor missing?",
                                  s.column, fmt_ratio(data / model), s.target));
             }
@@ -944,14 +990,124 @@ pub fn suggest(project: &Project, info: &ModelInfo) -> Result<Vec<(String, f64)>
     Ok(out)
 }
 
+/// Initial guesses for scale factors still at their default (1), or at a value this function gave them before
+/// (`ours`): the ratio of the data to the model at the initial guesses, so a blot in arbitrary units starts on top
+/// of its data. Returns the parameters it changed, with their new initial guesses.
+pub fn guess_scales(project: &mut Project, info: &ModelInfo, ours: &[(String, f64)]) -> Vec<(String, f64)> {
+    let Ok(c) = compile_for(project, info, Purpose::Suggest) else { return vec![] };
+    let Ok((y, _)) = c.problem.predict(&c.start_theta()) else { return vec![] };
+    let med = |mut v: Vec<f64>| { v.retain(|x| x.is_finite()); v.sort_by(f64::total_cmp); v.get(v.len() / 2).copied().unwrap_or(0.0) };
+    let mut ratios: Vec<(String, f64)> = vec![];
+    for (di, d) in project.datasets.iter().enumerate() {
+        for col in d.measured().filter(|c| matches!(c.measure, Measure::Scaled | Measure::ScaledWithBackground)) {
+            let per_group = d.scales_per_group(col);
+            let groups: Vec<Option<String>> = if per_group { d.group_values().into_iter().map(Some).collect() } else { vec![None] };
+            for g in groups {
+                let id = match &g { Some(g) => scale_group_ids(&col.name, &d.name, g).0, None => scale_ids(&col.name, &d.name, col.share_scale).0 };
+                let idx: Vec<usize> = c.series.iter().enumerate()
+                    .filter(|(_, s)| s.dataset == di && s.column == col.name && g.as_ref().is_none_or(|g| &s.group == g)).map(|(k, _)| k).collect();
+                let data = med(idx.iter().flat_map(|&k| c.series[k].points.iter().map(|p| p[1].abs())).collect());
+                let model = med(c.meas_series.iter().zip(&y).filter(|(i, _)| idx.contains(i)).map(|(_, v)| v.abs()).collect());
+                if data > 0.0 && model > 0.0 && !ratios.iter().any(|r| r.0 == id) { ratios.push((id, data / model)); }
+            }
+        }
+    }
+    let mut changed = vec![];
+    for (id, r) in ratios {
+        let Some(p) = project.params.iter_mut().find(|p| p.id == id) else { continue };
+        let free = p.start == 1.0 || ours.iter().any(|o| o.0 == id && o.1 == p.start);
+        // the model values already include the current scale, so the ratio corrects it
+        if !free || !(r.is_finite() && r > 0.0) || (r - 1.0).abs() < 0.05 { continue; }
+        let s = p.start * r;
+        p.start = s;
+        if p.upper < s * 10.0 { p.upper = s * 100.0; }
+        if p.lower > s / 10.0 { p.lower = s / 100.0; }
+        changed.push((id, s));
+    }
+    changed
+}
+
+/// What Suggest ticks, and why it leaves the others.
+#[derive(Clone, Debug, Default)]
+pub struct Suggestion {
+    /// Ticked: (id, score), strongest effect first.
+    pub picked: Vec<(String, f64)>,
+    /// Little effect on the data at the initial guesses.
+    pub weak: Vec<String>,
+    /// A clear effect, but one the data cannot tell apart from the picked ones it names: only a combination is known.
+    pub overlaps: Vec<(String, Vec<String>)>,
+}
+
+/// Picks the parameters to estimate: those with a clear effect on the data ([`suggest`]'s score), never an
+/// experimental setting (a quantity an input column sets), and only as many as the data can tell apart: a parameter
+/// whose effect is (almost) a combination of the effects of those already picked is left out. Unknowns the user
+/// marked are considered first, then the strongest effects.
+pub fn suggest_pick(project: &Project, info: &ModelInfo) -> Result<Suggestion, String> {
+    // scale factors at their default would make every effect look tiny beside data in arbitrary units
+    let mut guessed = project.clone();
+    guess_scales(&mut guessed, info, &[]);
+    let project = &guessed;
+    let c = compile_for(project, info, Purpose::Suggest)?;
+    let theta = c.start_theta();
+    let (_, sigma) = c.problem.predict(&theta)?;
+    let (_, jac) = c.problem.predict_sens(&theta)?;
+    let n = c.free.len();
+    // experimental settings are not estimated: what an input column sets, and what every data set sets
+    let mut settings: Vec<&str> = project.enabled().flat_map(|(_, d)| d.inputs().map(|c| c.sets.as_str())).collect();
+    for f in &c.free { if project.enabled().next().is_some() && project.enabled().all(|(_, d)| sets_everywhere(d, &f.id)) { settings.push(f.id.as_str()); } }
+    let col = |j: usize| -> Vec<f64> { sigma.iter().enumerate().map(|(i, s)| { let d = jac[i * n + j] / s; if d.is_finite() { d } else { 0.0 } }).collect() };
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mut cands: Vec<(usize, f64, bool)> = c.free.iter().enumerate()
+        .filter(|(_, f)| f.kind == ParamKind::Model && !settings.contains(&f.id.as_str()))
+        .map(|(j, f)| (j, norm(&col(j)), project.param(&f.id).is_some_and(|p| p.generated())))
+        .collect();
+    let max = cands.iter().map(|x| x.1).fold(0.0, f64::max);
+    cands.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.total_cmp(&a.1)));
+    let mut out = Suggestion::default();
+    let mut basis: Vec<Vec<f64>> = vec![];
+    let mut chosen: Vec<(usize, Vec<f64>)> = vec![];
+    for (j, score, _) in cands {
+        let id = c.free[j].id.clone();
+        if !(score >= 1.0 && score >= 0.01 * max) { out.weak.push(id); continue; }
+        let w = col(j);
+        let mut r = w.clone();
+        for q in &basis { let d: f64 = q.iter().zip(&r).map(|(a, b)| a * b).sum(); for (x, y) in r.iter_mut().zip(q) { *x -= d * y; } }
+        let left = norm(&r) / score;
+        if left < 0.1 {
+            // name the picked parameters this one moves with: those whose effect points (partly) the same way
+            let cos = |v: &[f64]| (w.iter().zip(v).map(|(a, b)| a * b).sum::<f64>() / (score * norm(v))).abs();
+            let mut with: Vec<(f64, String)> = chosen.iter().map(|(k, v)| (cos(v), c.free[*k].id.clone())).collect();
+            with.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let named: Vec<String> = with.iter().filter(|x| x.0 > 0.2).map(|x| x.1.clone()).collect();
+            out.overlaps.push((id, if named.is_empty() { with.into_iter().take(2).map(|x| x.1).collect() } else { named }));
+            continue;
+        }
+        let rn = norm(&r);
+        basis.push(r.iter().map(|x| x / rn).collect());
+        chosen.push((j, w));
+        out.picked.push((id, score));
+    }
+    out.picked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(out)
+}
+
 /// A data set's points for the preview plot, before any model: (series name, points), x = time or first input.
 pub fn preview_points(d: &Dataset) -> (String, Vec<(String, Vec<[f64; 2]>)>) {
     let x = d.time_column().filter(|_| d.readout == ReadOut::EachTime).or_else(|| d.inputs().next()).or_else(|| d.time_column());
     let Some(x) = x else { return ("row".into(), vec![]) };
     let label = if x.role == Role::Time { "time".to_string() } else { x.name.clone() };
-    let pts = d.columns.iter().filter(|c| c.role == Role::Measured).map(|c| {
-        (c.name.clone(), c.values.iter().zip(&x.values).filter_map(|(v, t)| Some([(*t)?, (*v)?])).collect())
-    }).collect();
+    // one series per group, as the fit plot draws them
+    let group = d.group_column();
+    let groups = d.group_values();
+    let mut pts = vec![];
+    for c in d.columns.iter().filter(|c| c.role == Role::Measured) {
+        let row_pts = |g: Option<&str>| -> Vec<[f64; 2]> {
+            (0..c.values.len()).filter(|&r| g.is_none_or(|g| group.is_some_and(|gc| gc.cell(r) == g)))
+                .filter_map(|r| Some([x.values[r]?, c.values[r]?])).collect()
+        };
+        if group.is_some() && groups.len() > 1 { for g in &groups { pts.push((format!("{} ({g})", c.name), row_pts(Some(g)))); } }
+        else { pts.push((c.name.clone(), row_pts(None))); }
+    }
     (label, pts)
 }
 

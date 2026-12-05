@@ -1,0 +1,13 @@
+// A receptor R activated by a ligand L (a parameter: the ligand level).
+// Km and koff were measured in earlier experiments; kon is not known.
+model receptor
+    compartment C = 1
+    species R in C, Rp in C
+    J1: R -> Rp; kon*L/(Km + L)*R
+    J2: Rp -> R; koff*Rp
+    R = 1; Rp = 0
+    L = 0
+    kon = 1
+    Km = 5      // measured
+    koff = 0.5  // measured
+end

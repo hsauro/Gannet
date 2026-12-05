@@ -159,6 +159,11 @@ impl ParamSetting {
     }
     pub fn shown(&self) -> &str { self.label.as_deref().unwrap_or(&self.id) }
     pub fn generated(&self) -> bool { self.label.is_some() }
+    /// A parameter of the measurement rather than of the biology: a scale factor, a background or an error
+    /// parameter. Estimating only these leaves the model as it is.
+    pub fn nuisance(&self) -> bool {
+        self.label.as_deref().is_some_and(|l| l.contains(" scale factor") || l.contains(" background") || l.starts_with("error parameter"))
+    }
 }
 
 /// The local optimizer each start runs.
