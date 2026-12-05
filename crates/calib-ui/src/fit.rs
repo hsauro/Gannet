@@ -76,7 +76,13 @@ pub struct FitWorkspace {
     pub(crate) runs_sel: Vec<usize>,
     /// An action the command palette asked for, done on the next frame.
     pub(crate) pending: Option<FitAction>,
+    /// Why Run could not start, shown under the Run row until the cause is fixed.
+    run_hint: Option<RunHint>,
 }
+
+/// Why a press of Run could not start a fit.
+#[derive(Clone, Debug, PartialEq)]
+enum RunHint { NothingTicked, Blocked(String) }
 
 /// What the command palette can ask the Fit workspace to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,8 +97,17 @@ impl FitWorkspace {
     /// Start a fit of the compiled project (Run, or the command palette).
     pub(crate) fn start_run(&mut self, ctx: &egui::Context, project: &Project, compiled: &Option<Result<Arc<Compiled>, String>>, rev: u64) {
         if self.running() { return; }
-        let Some(Ok(c)) = compiled else { self.message = Some("Fix the red items in Setup first.".into()); return };
-        if !project.params.iter().any(|p| p.estimate) { self.message = Some("Tick at least one parameter to estimate.".into()); return; }
+        if !project.params.iter().any(|p| p.estimate) { self.run_hint = Some(RunHint::NothingTicked); return; }
+        if let Some(p) = project.params.iter().find(|p| p.estimate && !p.range_ok()) {
+            self.run_hint = Some(RunHint::Blocked(format!("{} is ticked but has no usable range. Click its range in the grid to set one.", p.shown())));
+            return;
+        }
+        let c = match compiled {
+            Some(Ok(c)) => c,
+            Some(Err(e)) => { self.run_hint = Some(RunHint::Blocked(format!("The problem cannot be built: {e}"))); return; }
+            None => { self.run_hint = Some(RunHint::Blocked("Something in Setup still needs fixing (the red items).".into())); return; }
+        };
+        self.run_hint = None;
         self.seed += 1;
         self.message = None;
         let wake = ctx.clone();
@@ -172,7 +187,7 @@ impl FitWorkspace {
         if self.ranges_factor == 0.0 { self.ranges_factor = 100.0; }
         if self.boot_n == 0 { (self.boot_n, self.boot_parametric) = (200, true); }
         egui::Panel::left("calib_left").resizable(true).default_size(520.0).min_size(420.0).show(ui, |ui| {
-            egui::Panel::bottom("calib_params").resizable(true).default_size(330.0).min_size(220.0).show(ui, |ui| {
+            egui::Panel::bottom("calib_params").resizable(true).default_size(460.0).min_size(430.0).show(ui, |ui| {
                 changed = self.parameters(ui, project, info, compiled.clone(), rev, issues);
             });
             egui::CentralPanel::default().show(ui, |ui| { changed |= self.tabs(ui, project, rev); });
@@ -325,7 +340,10 @@ impl FitWorkspace {
         let result = self.result.as_ref();
         egui::ScrollArea::both().id_salt("calib_param_scroll").auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("calib_param_grid").striped(true).num_columns(6).spacing([10.0, 6.0]).show(ui, |ui| {
-                for h in ["Est", "Parameter", "Start", "Range", "Fitted", "Verdict"] { ui.strong(h); }
+                let point = self.run_hint == Some(RunHint::NothingTicked);
+                if point { ui.colored_label(ui.visuals().warn_fg_color, egui::RichText::new("Est").strong()).on_hover_text("Tick the parameters to estimate"); }
+                else { ui.strong("Est"); }
+                for h in ["Parameter", "Start", "Range", "Fitted", "Verdict"] { ui.strong(h); }
                 ui.end_row();
                 for &i in &order {
                     let p = &mut project.params[i];
@@ -382,14 +400,38 @@ impl FitWorkspace {
                 let stop = ui.add(Button::new("Stop").accent(Accent::Red).min_width(72.0));
                 if stop.clicked() && !stop.double_clicked() { if let Some((j, _)) = &self.job { j.cancel(); } }
             } else {
-                let ready = ticked && blocking.is_empty() && matches!(compiled, Some(Ok(_)));
-                let why = if !ticked { Some("Tick at least one parameter to estimate") } else if !blocking.is_empty() { Some("Fix the red items first") } else { None };
-                if ui.add(Button::new("Run").accent(Accent::Blue).min_width(72.0).enabled(ready).disabled_reason(why)).clicked() {
+                // always clickable: if a fit cannot start, a press says why (a disabled button says nothing)
+                if ui.add(Button::new("Run").accent(Accent::Blue).min_width(72.0)).clicked() {
                     self.start_run(ui.ctx(), project, &compiled, rev);
                 }
             }
         });
         if let Some(Err(e)) = &compiled { ui.colored_label(ui.visuals().error_fg_color, e); }
+        // the reason a press of Run did nothing, until it is fixed
+        if self.run_hint == Some(RunHint::NothingTicked) && ticked { self.run_hint = None; }
+        if let Some(h) = self.run_hint.clone() {
+            ui.add_space(6.0);
+            let warn = ui.visuals().warn_fg_color;
+            egui::Frame::NONE.fill(warn.gamma_multiply(0.15)).stroke(egui::Stroke::new(1.0, warn)).corner_radius(6.0)
+                .inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match h {
+                        RunHint::NothingTicked => {
+                            ui.colored_label(warn, egui::RichText::new("Choose what to estimate first.").strong());
+                            ui.label("Tick one or more parameters in the Est column above, or let the program pick the ones your data can inform.");
+                            ui.horizontal(|ui| {
+                                if ui.add(Button::new("Suggest for me").accent(Accent::Blue).size(ButtonSize::Small)).clicked() { self.pending = Some(FitAction::Suggest); }
+                                if ui.add(Button::new("Dismiss").size(ButtonSize::Small).outline()).clicked() { self.run_hint = None; }
+                            });
+                        }
+                        RunHint::Blocked(why) => {
+                            ui.colored_label(warn, egui::RichText::new("The fit cannot start yet.").strong());
+                            ui.label(why);
+                            if ui.add(Button::new("Dismiss").size(ButtonSize::Small).outline()).clicked() { self.run_hint = None; }
+                        }
+                    }
+                });
+        }
         ui.add_space(4.0);
         match &self.job {
             Some((j, _)) => {
