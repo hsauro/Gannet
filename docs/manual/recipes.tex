@@ -195,7 +195,7 @@ probably here.
   \item[Condition] Something that was different in an experiment from the model's own values: a dose, a
     temperature, a knockout.
   \item[Confidence band] A shaded area around a fitted curve showing where the curve could lie, given how
-    uncertain the estimated values are.
+    uncertain the estimated values are (Recipe~\ref{r:bands}).
   \item[CSV file] A plain text table with the values separated by commas, as spreadsheet programs save it. The
     first row names the columns.
   \item[Error level] How noisy a measured quantity is: its standard deviation. The program estimates it unless the
@@ -211,7 +211,7 @@ probably here.
   \item[PEtab] A standard set of files for describing a fitting problem (the model, the data, the conditions), so
     that different programs can exchange it.
   \item[Prediction interval] A shaded area around a fitted curve showing where new measurements would fall: the
-    curve's uncertainty and the measurement noise together. Wider than the confidence band.
+    curve's uncertainty and the measurement noise together. Wider than the confidence band (Recipe~\ref{r:bands}).
   \item[Prior] What you knew about a parameter before these data, given as a range or a likely value.
   \item[Profile] A parameter moved away from its best value, with the others refitted each time, to see how far it
     can go before the fit gets clearly worse.
@@ -676,6 +676,59 @@ lie along a line are correlated: the data fix a combination of them better than 
 \more
 The bootstrap's spread can also give the band of a prediction (Recipe~\ref{r:predict}).
 \end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Show the uncertainty around the fitted curves}{r:bands}
+\when
+You want to see, on the plot itself, how sure the fit is: how far the curve could move given the uncertainty of the
+estimates, or where new measurements should fall.
+
+\need
+A fit (Recipe~\ref{r:first}). To follow along: \menu{File > Open example: dose response}, then \ui{Suggest} and
+\ui{Run}. For a band from the bootstrap, run it first (Recipe~\ref{r:boot}).
+
+\steps
+\begin{enumerate}
+  \item At the top right of the fit plot, tick \ui{95\% band}. A shaded area appears around each curve, in the
+    curve's colour: the \emph{confidence band}.
+  \item To see where new measurements would fall, also tick \ui{+ noise}. The shaded area widens to the
+    \emph{prediction interval}.
+  \item Once the bootstrap has run, a menu beside the switch chooses where the band comes from: \ui{from the Fisher
+    information} (the quick estimate at the best fit, the default) or \ui{from the bootstrap}.
+  \item \ui{Save report...} draws the same band in the report's charts, with a note saying which it is.
+\end{enumerate}
+
+\see
+Figure~\ref{fig:bands}. The two kinds of band answer different questions:
+\begin{itemize}
+  \item \textbf{Confidence band}: where the \emph{curve} could lie, given how uncertain the estimates are. It is
+    narrow where the data pin the curve down and wider where they do not. More data make it narrower.
+  \item \textbf{Prediction interval}: where a \emph{new measurement} would fall: the curve's uncertainty and the
+    measurement noise together. About 95\% of the data points should lie inside it. More data do not make it much
+    narrower, because the noise stays.
+\end{itemize}
+For the dose-response example, the confidence band is a thin ribbon (kon, Km and koff are all well determined), and
+the prediction interval is wider by about twice the error level of Rp, wide enough to hold the data points.
+
+\begin{watch}
+A band from the Fisher information leaves out parameters the data do not fix. The program then names them above the
+plot; the bootstrap's band includes them. If many points fall outside the prediction interval, the error model may
+be too optimistic (Recipe~\ref{r:labs}); if almost all sit close to the curve, it may be too cautious.
+\end{watch}
+
+\more
+Where the data file gives the errors, the prediction interval uses the typical SD of that series. For data compared
+on a log scale, the interval is uneven: wider above the curve than below. To predict an experiment you have not done,
+with a band, use Recipe~\ref{r:predict}.
+\end{recipe}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/bands.png}
+  \caption{The dose-response example. Left: the 95\% confidence band, where the curve could lie. Right: with
+  \ui{+ noise}, the 95\% prediction interval, where new measurements would fall.}
+  \label{fig:bands}
+\end{figure}
 
 % ---------------------------------------------------------------- recipe
 \begin{recipe}{Use what you already know: priors}{r:prior}
