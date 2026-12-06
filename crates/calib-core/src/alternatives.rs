@@ -578,3 +578,98 @@ pub fn bootstrap_choice(models: &[(String, std::sync::Arc<crate::compile::Compil
     let used = wins.iter().sum();
     Ok(ChoiceBoot { names: models.iter().map(|m| m.0.clone()).collect(), wins, used, failed: n - used })
 }
+
+/// A likelihood-ratio test between nested models: `restricted` is `full` with some freedom taken away.
+#[derive(Clone, Debug)]
+pub struct Lrt {
+    pub restricted: String,
+    pub full: String,
+    /// 2 x (restricted -log L - full -log L), at least 0.
+    pub d: f64,
+    /// Degrees of freedom: estimated values in full minus in restricted.
+    pub df: usize,
+    pub p: f64,
+    /// Some of the restriction sits at the edge of a range (a term switched off at 0, a reaction removed): the
+    /// p-value from the chi-square is then conservative (too large, up to about twice).
+    pub at_edge: bool,
+}
+
+impl Lrt {
+    pub fn sentence(&self) -> String {
+        let p = if self.p < 0.001 { "p < 0.001".to_string() } else { format!("p = {:.3}", self.p) };
+        let verdict = if self.p < 0.05 {
+            format!("the data need the extra freedom of {}", self.full)
+        } else {
+            format!("{} fits no worse than chance would explain, so the simpler model is enough", self.restricted)
+        };
+        let edge = if self.at_edge { " A switched-off term or a removed reaction sits at the edge of its range, so this p-value is conservative (the true one is smaller)." } else { "" };
+        format!("{} against {}: {verdict} ({p}, {} degree{} of freedom).{edge}", self.restricted, self.full, self.df, if self.df == 1 { "" } else { "s" })
+    }
+}
+
+/// One fitted model for the nested tests: its name, its changes to the main model (None for a model of its own:
+/// never taken as nested), -log L and the number of estimated values.
+pub struct NestedFit<'a> { pub name: &'a str, pub edits: Option<&'a [Edit]>, pub nllh: f64, pub k: usize }
+
+/// Likelihood-ratio tests for every nested pair: a model whose changes include all of another's (and more) is
+/// nested in it; the main model has no changes. Pairs whose estimated values do not differ are left out.
+pub fn nested_tests(fits: &[NestedFit]) -> Vec<Lrt> {
+    let mut out = vec![];
+    for r in fits {
+        for f in fits {
+            let (Some(er), Some(ef)) = (r.edits, f.edits) else { continue };
+            if r.name == f.name || er.len() <= ef.len() || !ef.iter().all(|e| er.contains(e)) || r.k >= f.k { continue; }
+            if !(r.nllh.is_finite() && f.nllh.is_finite()) { continue; }
+            let d = (2.0 * (r.nllh - f.nllh)).max(0.0);
+            let df = f.k - r.k;
+            let extra: Vec<&Edit> = er.iter().filter(|e| !ef.contains(e)).collect();
+            let at_edge = extra.iter().any(|e| matches!(e, Edit::Remove { .. } | Edit::Fix { value: 0.0, .. }));
+            out.push(Lrt { restricted: r.name.to_string(), full: f.name.to_string(), d, df, p: chi2_sf(d, df as f64), at_edge });
+        }
+    }
+    out
+}
+
+/// The chi-square survival function: P(X > x) for `k` degrees of freedom.
+pub fn chi2_sf(x: f64, k: f64) -> f64 {
+    if !(x > 0.0) { return 1.0; }
+    1.0 - gamma_p(k / 2.0, x / 2.0)
+}
+
+/// The regularized lower incomplete gamma function P(a, x), by its series (x < a + 1) or continued fraction.
+fn gamma_p(a: f64, x: f64) -> f64 {
+    let ln_front = a * x.ln() - x - ln_gamma(a);
+    if x < a + 1.0 {
+        let (mut sum, mut term, mut ap) = (1.0 / a, 1.0 / a, a);
+        for _ in 0..500 { ap += 1.0; term *= x / ap; sum += term; if term.abs() < sum.abs() * 1e-15 { break; } }
+        (sum.ln() + ln_front).exp().min(1.0)
+    } else {
+        // Lentz's continued fraction for Q(a, x)
+        let tiny = 1e-300;
+        let (mut b, mut c, mut d) = (x + 1.0 - a, 1.0 / tiny, 1.0 / (x + 1.0 - a));
+        let mut h = d;
+        for i in 1..500 {
+            let an = -(i as f64) * (i as f64 - a);
+            b += 2.0;
+            d = an * d + b; if d.abs() < tiny { d = tiny; }
+            c = b + an / c; if c.abs() < tiny { c = tiny; }
+            d = 1.0 / d;
+            let del = d * c;
+            h *= del;
+            if (del - 1.0).abs() < 1e-15 { break; }
+        }
+        (1.0 - (ln_front.exp() * h)).max(0.0)
+    }
+}
+
+/// ln Gamma(x) for x > 0 (Lanczos).
+fn ln_gamma(x: f64) -> f64 {
+    const G: [f64; 9] = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059,
+                         12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+    if x < 0.5 { return (std::f64::consts::PI / (std::f64::consts::PI * x).sin()).ln() - ln_gamma(1.0 - x); }
+    let x = x - 1.0;
+    let mut a = G[0];
+    let t = x + 7.5;
+    for (i, g) in G.iter().enumerate().skip(1) { a += g / (x + i as f64); }
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+}

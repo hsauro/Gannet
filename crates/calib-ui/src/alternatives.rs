@@ -12,8 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// A model's fit, waiting, running or done.
-struct Planned { name: String, compiled: Arc<Compiled> }
-struct Done { name: String, compiled: Arc<Compiled>, summary: FitSummary }
+/// `edits`: the model's changes to the main model (none for the main model), None for a model of its own.
+struct Planned { name: String, compiled: Arc<Compiled>, edits: Option<Vec<Edit>> }
+struct Done { name: String, compiled: Arc<Compiled>, summary: FitSummary, edits: Option<Vec<Edit>> }
 
 #[derive(Default)]
 pub struct AltScreen {
@@ -27,6 +28,8 @@ pub struct AltScreen {
     /// The project revision the fits belong to.
     fitted_rev: u64,
     comparison: Option<Result<Comparison, String>>,
+    /// Likelihood-ratio tests of the nested pairs among the fitted models.
+    nested: Vec<calib_core::Lrt>,
     starts: usize,
     seed: u64,
     /// The project's fit settings when Fit all was pressed (the number of starts is this screen's own).
@@ -268,6 +271,11 @@ impl AltScreen {
             }
         });
         ui.add_space(8.0);
+        if !self.nested.is_empty() {
+            ui.add_space(4.0);
+            ui.strong("Nested models (likelihood-ratio test)").on_hover_text("A variant is nested in a model when it is that model with parameters fixed or reactions removed: the test asks whether the extra freedom of the larger model is needed");
+            for t in &self.nested { ui.label(t.sentence()); }
+        }
         let aicc_weights: Vec<(String, f64)> = cmp.rows.iter().map(|r| (r.name.clone(), r.weight)).collect();
         // how stable is the choice: refit every model to resampled data and count the winners
         if self.choice_n == 0 { self.choice_n = 200; }
@@ -509,7 +517,7 @@ impl AltScreen {
                 alt_project(project, info, &candidate_alternative(s, &on)).and_then(|ap| calib_core::compile(&ap.project, &ap.info)).map(Arc::new)
             };
             match built {
-                Ok(c) => self.search_queue.push((on.clone(), Planned { name: s.name(&on), compiled: c })),
+                Ok(c) => self.search_queue.push((on.clone(), Planned { name: s.name(&on), compiled: c, edits: Some(s.edits(&on)) })),
                 Err(e) => failed.push(Tried { on, aicc: f64::INFINITY, k: 0, note: e }),
             }
         }
@@ -567,15 +575,16 @@ impl AltScreen {
     fn fit_all(&mut self, ctx: &egui::Context, project: &Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>, rev: u64) {
         (self.done, self.failed, self.comparison, self.queue, self.pred, self.boots, self.boot_task) = (vec![], vec![], None, vec![], None, None, None);
         (self.choice, self.choice_task) = (None, None);
+        self.nested.clear();
         match main {
-            Some(Ok(c)) => self.queue.push(Planned { name: "Main model".into(), compiled: c.clone() }),
+            Some(Ok(c)) => self.queue.push(Planned { name: "Main model".into(), compiled: c.clone(), edits: Some(vec![]) }),
             Some(Err(e)) => self.failed.push(format!("Main model: {e}")),
             None => self.failed.push("Main model: Setup still has red items.".into()),
         }
         if !project.params.iter().any(|p| p.estimate && !p.nuisance()) { self.failed.push("Main model: tick the parameters to estimate in the Fit workspace first.".into()); }
         for a in project.alternatives.iter().filter(|a| a.enabled) {
             match alt_project(project, info, a).and_then(|ap| calib_core::compile(&ap.project, &ap.info)) {
-                Ok(c) => self.queue.push(Planned { name: a.name.clone(), compiled: Arc::new(c) }),
+                Ok(c) => self.queue.push(Planned { name: a.name.clone(), compiled: Arc::new(c), edits: a.is_variant().then(|| a.edits.clone()) }),
                 Err(e) => self.failed.push(format!("{}: {e}", a.name)),
             }
         }
@@ -601,7 +610,7 @@ impl AltScreen {
             match e {
                 FitEvent::Finished(s) => {
                     let (p, _) = self.running.take().unwrap();
-                    self.done.push(Done { name: p.name, compiled: p.compiled, summary: s });
+                    self.done.push(Done { name: p.name, compiled: p.compiled, summary: s, edits: p.edits });
                     self.next(ctx);
                     return;
                 }
@@ -621,6 +630,12 @@ impl AltScreen {
         if self.done.is_empty() { return; }
         let fits: Vec<ModelFit> = self.done.iter().map(|d| ModelFit::of(&d.name, &d.compiled, &d.summary)).collect();
         self.comparison = Some(compare(&fits));
+        // nested pairs, only when the comparison stands (the same data)
+        self.nested = if matches!(self.comparison, Some(Ok(_))) {
+            let nf: Vec<calib_core::NestedFit> = self.done.iter().zip(&fits)
+                .map(|(d, f)| calib_core::NestedFit { name: &d.name, edits: d.edits.as_deref(), nllh: f.nllh, k: f.k }).collect();
+            calib_core::nested_tests(&nf)
+        } else { vec![] };
     }
 }
 

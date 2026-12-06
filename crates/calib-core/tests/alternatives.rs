@@ -207,3 +207,37 @@ fn bootstrap_of_the_model_choice() {
     odd.push(("renamed".into(), std::sync::Arc::new(c), t));
     assert!(calib_core::bootstrap_choice(&odd, 5, 1, 0, &|_, _, _| false).is_err());
 }
+
+#[test]
+fn likelihood_ratio_tests_for_nested_variants() {
+    use calib_core::alternatives::chi2_sf;
+    use calib_core::{NestedFit, nested_tests};
+    for (x, k, p) in [(3.841459, 1.0, 0.05), (5.991465, 2.0, 0.05), (0.454936, 1.0, 0.5), (10.0, 5.0, 0.0752352), (1.0, 10.0, 0.9998279), (30.0, 3.0, 1.3800e-6)] {
+        let got = chi2_sf(x, k);
+        assert!((got - p).abs() < 1e-5 * p.max(1e-3), "chi2_sf({x}, {k}) = {got}, expected {p}");
+    }
+    let (mut p, info) = main_project();
+    let fixed = vec![Edit::Fix { id: "k2".into(), value: 0.25 }];
+    let both = vec![Edit::Fix { id: "k2".into(), value: 0.25 }, Edit::Remove { reaction: "J2".into() }];
+    let mut a = Alternative::variant("k2 known"); a.edits = fixed.clone();
+    let mut b = Alternative::variant("k2 known, no J2"); b.edits = both.clone();
+    p.alternatives = vec![a, b];
+    let mut fits = vec![("main".to_string(), Some(vec![]), fit("main", &p, &info))];
+    for alt in &p.alternatives {
+        let ap = alt_project(&p, &info, alt).unwrap();
+        fits.push((alt.name.clone(), Some(alt.edits.clone()), fit(&alt.name, &ap.project, &ap.info)));
+    }
+    fits.push(("rival".into(), None, fits[0].2.clone()));
+    let nf: Vec<NestedFit> = fits.iter().map(|(n, e, f)| NestedFit { name: n, edits: e.as_deref(), nllh: f.nllh, k: f.k }).collect();
+    let tests = nested_tests(&nf);
+    for t in &tests { println!("{}", t.sentence()); }
+    let find = |r: &str, f: &str| tests.iter().find(|t| t.restricted == r && t.full == f);
+    let t = find("k2 known", "main").expect("k2 known is nested in main");
+    assert!(t.p > 0.05 && t.df == 1 && !t.at_edge, "{t:?}");
+    let t = find("k2 known, no J2", "main").expect("nested in main");
+    assert!(t.p < 0.001 && t.at_edge, "{t:?}");
+    // nested in "k2 known" too, but with the same estimated values (k2 is fixed already): no test has 0 degrees of freedom
+    assert!(find("k2 known, no J2", "k2 known").is_none());
+    assert!(tests.iter().all(|t| t.restricted != "rival" && t.full != "rival"), "a model of its own is never taken as nested");
+    assert!(find("main", "k2 known").is_none(), "the larger model is never the restricted one");
+}
