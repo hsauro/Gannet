@@ -321,16 +321,18 @@ impl FitWorkspace {
 
         ui.add_space(6.0);
         if let Err(e) = &r.quick { ui.colored_label(ui.visuals().warn_fg_color, quick_unavailable(&r.compiled, e)); }
-        // +/- is 1.96 standard errors: the interval itself can be uneven (log-scale parameters, range limits, profiles)
+        // +/- is about 2 standard errors (1.96, or Student's t when an error is estimated): the interval itself can be
+        // uneven (log-scale parameters, range limits, profiles)
         let se = r.quick.as_ref().map_or(vec![None; r.compiled.free.len()], |q| r.compiled.std_errors(&r.summary.theta, q).0);
+        let mult = r.quick.as_ref().map_or(1.96, |q| q.mult);
         egui::Grid::new("calib_result_grid").striped(true).num_columns(4).spacing([28.0, 8.0]).show(ui, |ui| {
             ui.strong("Parameter"); ui.strong("Estimate (95% interval)");
-            ui.strong("+/-").on_hover_text("Half-width of a symmetric 95% interval: 1.96 x the standard error. The interval in brackets can be uneven: for log-scale parameters it is symmetric on the log scale, it is cut at the range limits, and profiles (Uncertainty tab) follow the data.");
+            ui.strong("+/-").on_hover_text("Half-width of a symmetric 95% interval: about 2 x the standard error (1.96 when the data give the errors, a little more when they are estimated from the data). The interval in brackets can be uneven: for log-scale parameters it is symmetric on the log scale, it is cut at the range limits, and profiles (Uncertainty tab) follow the data.");
             ui.strong("Verdict"); ui.end_row();
             for (k, f) in r.compiled.free.iter().enumerate() {
                 ui.label(&f.label);
                 let v = r.value(&f.id).unwrap_or(f64::NAN);
-                let pm = |ui: &mut egui::Ui| match se[k] { Some(e) => { ui.label(num(1.96 * e)); } None => { ui.weak("-"); } };
+                let pm = |ui: &mut egui::Ui| match se[k] { Some(e) => { ui.label(num(mult * e)); } None => { ui.weak("-"); } };
                 match r.verdict_from(&f.id) {
                     Some((vd, from)) => {
                         ui.label(format!("{} ({} to {})", num(v), num(vd.lower), num(vd.upper)));

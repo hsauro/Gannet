@@ -340,7 +340,7 @@ A fit (Recipe~\ref{r:first}).
 \steps
 \begin{enumerate}
   \item Read the \ui{Results} tab. Each estimate has a 95\% interval in brackets, a \ui{+/-} (half the width of a
-    symmetric interval: 1.96 standard errors) and a \ui{Verdict}.
+    symmetric interval: about 2 standard errors) and a \ui{Verdict}.
   \item For a closer look, open the \ui{Uncertainty} tab and press \ui{Check with profiles}. Each parameter is
     moved away from its best value, the others refitted each time, to see how far it can go before the fit gets
     clearly worse.
@@ -746,8 +746,10 @@ either side of the curve. At each point along the curve:
   \item The program works out how sensitive the curve's value at that point is to each parameter: the vector $g$.
   \item Together they give the standard error of the curve's value there, $\mathrm{SE}(x) = \sqrt{g^{\top} C\, g}$.
   \item The band is the curve $\pm$ about $2 \times \mathrm{SE}(x)$: a 95\% confidence band. The multiplier is 1.96
-    with many data points and a little more with few, because the error levels are estimated from the same data. It
-    assumes roughly normal errors and a model close to linear in its parameters near the best fit.
+    when the data file gives the errors. When the program estimates them (the \ui{error of} rows), it is a little
+    more with few data points and close to 1.96 with many, because an error estimated from the same data is itself
+    uncertain. The band assumes roughly normal errors and a model close to linear in its parameters near the best
+    fit.
 \end{enumerate}
 A band of $\pm 1$ standard error would be about half as wide and cover only about 68\%. The width changes along the
 curve, because $g$ does: narrow where the data pin the curve down, wider where they do not.
@@ -759,7 +761,8 @@ above and below the curve, which suits strongly nonlinear models better.
 \textbf{With \ui{+ noise}}, the measurement noise $\sigma$ (the estimated error level, or the data's own SD) is added:
 the half-width is the same multiplier times $\sqrt{\mathrm{SE}(x)^2 + \sigma^2}$. That is the 95\% prediction interval.
 
-The \ui{+/-} column on the \ui{Results} tab is the same idea applied to each parameter: 1.96 times its standard error.
+The \ui{+/-} column on the \ui{Results} tab is the same idea applied to each parameter: the same multiplier times its
+standard error, so 1.96 or a little more by the same rule.
 
 \begin{watch}
 A band from the Fisher information leaves out parameters the data do not fix. The program then names them above the

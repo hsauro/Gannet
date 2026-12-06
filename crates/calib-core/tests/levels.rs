@@ -282,3 +282,39 @@ fn confidence_bands_around_the_fitted_curves() {
         }
     }
 }
+
+#[test]
+fn the_multiplier_is_t_only_when_an_error_is_estimated() {
+    // the dose response alone: its errors come from the file (an SD column), so nothing is estimated: 1.96
+    let mut p = demo::example_dose_response().unwrap();
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    p.datasets[1].enabled = false;
+    tick_suggested(&mut p, &info);
+    let c = compile(&p, &info).expect("compile");
+    assert!(c.free.iter().all(|f| f.kind != calib_core::ParamKind::Noise), "no error level estimated");
+    assert_eq!(c.error_dof(), None);
+    assert!((c.band_multiplier() - 1.959963984540054).abs() < 1e-12 && c.error_correction() == 1.0);
+
+    // the time course alone: its error is estimated, from n measurements with p model parameters
+    let mut p = demo::example_project().unwrap();
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    for q in &mut p.params { if q.id == "k1" || q.id == "k2" { q.estimate = true; } }
+    let c = compile(&p, &info).expect("compile");
+    let n = c.def.measurements.len() as f64;
+    let pm = c.free.iter().filter(|f| f.kind != calib_core::ParamKind::Noise).count() as f64;
+    assert_eq!(pm, 2.0);
+    assert_eq!(c.error_dof(), Some(n - pm));
+    assert!((c.band_multiplier() - calib_core::uncertainty::t95((n - pm) as usize)).abs() < 1e-12);
+    assert!((c.error_correction() - (n / (n - pm)).sqrt()).abs() < 1e-12);
+    // the quick intervals use it: half-width = t x the corrected standard error
+    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Quick.config(3), || {});
+    let s = finish(&mut job);
+    let q = c.quick(&s.theta).expect("quick");
+    assert!((q.mult - c.band_multiplier()).abs() < 1e-15);
+    let k = c.free.iter().position(|f| f.id == "k1").unwrap();
+    let sd = q.cov[k * c.free.len() + k].sqrt();
+    let vd = q.verdicts[k].expect("a verdict");
+    let f = &c.free[k];
+    let (lo, hi) = (f.unscale(s.theta[k] - q.mult * sd), f.unscale(s.theta[k] + q.mult * sd));
+    assert!((vd.lower / lo - 1.0).abs() < 1e-9 && (vd.upper / hi - 1.0).abs() < 1e-9, "{vd:?} vs {lo} {hi}");
+}

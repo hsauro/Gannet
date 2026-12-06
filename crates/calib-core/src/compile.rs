@@ -767,7 +767,7 @@ impl Compiled {
         let Some(c) = self.curves.iter().find(|c| c.dataset == dataset) else { return Ok(vec![]) };
         // the multiplier: Student's t for a band from the covariance (the error levels are estimated too, so a
         // small data set gets a slightly wider band); the bootstrap's percentiles need none
-        let t = self.band_multiplier();
+        let (t, corr) = (self.band_multiplier(), self.error_correction());
         let linear = matches!(band, crate::Band::Linear(_));
         let b: Vec<[f64; 3]> = match band {
             crate::Band::Linear(cov) => c.pred.linear(theta, cov, 0.95)?.iter().map(|x| [x[0], x[0] - t * x[1], x[0] + t * x[1]]).collect(),
@@ -803,7 +803,7 @@ impl Compiled {
                     it.xs.iter().zip(seg).zip(&sig[at..at + it.xs.len()]).map(|((&x, y), &s)| {
                         let (ty, conf) = (f(y[0]), (f(y[2]) - f(y[1])) / (2.0 * if linear { t } else { z }));
                         let conf = if conf.is_finite() { conf } else { 0.0 };
-                        let s = data_sd.unwrap_or(s) * if laplace { std::f64::consts::SQRT_2 } else { 1.0 };
+                        let s = data_sd.unwrap_or(s * corr) * if laplace { std::f64::consts::SQRT_2 } else { 1.0 };
                         let tot = (conf * conf + s * s).sqrt();
                         [x, y[0], finv(ty - t * tot), finv(ty + t * tot)]
                     }).collect()
@@ -887,19 +887,25 @@ impl Compiled {
                 keep.push(k);
             }
         }
-        if keep.is_empty() { return Ok(Quick { verdicts: vec![None; n], corr: vec![], keep, cov: vec![0.0; n * n] }); }
+        let mult = self.band_multiplier();
+        if keep.is_empty() { return Ok(Quick { verdicts: vec![None; n], corr: vec![], keep, cov: vec![0.0; n * n], mult }); }
         // robust (Laplace) errors are not least squares: verdicts as if normal with the same scale
         for o in &mut def.observables { o.noise = Noise::Normal; }
         let p2 = if keep.len() == n && self.problem.least_squares { None } else { Some(Problem::new(def)?) };
         let p = p2.as_ref().unwrap_or(&self.problem);
         let th: Vec<f64> = keep.iter().map(|&k| theta[k]).collect();
         let fi = fisher(p, &th, 0.95)?;
+        // an error level estimated here is the maximum-likelihood one (its square divides by n): the usual estimate
+        // divides by n - p, so the covariance is scaled by n / (n - p); and its uncertainty widens the interval from
+        // 1.96 to Student's t (both only when an error is estimated)
+        let c = self.error_correction();
         let mut out = vec![None; n];
         for (j, &k) in keep.iter().enumerate() {
             let f = &self.free[k];
             let (lb, ub) = (to_scale(f, f.lower), to_scale(f, f.upper));
-            let (lo, hi) = (fi.lower[j], fi.upper[j]);
-            let kind = if !fi.identifiable[j] || !fi.sd[j].is_finite() || (lo <= lb && hi >= ub) { VerdictKind::NotDetermined }
+            let sd = fi.sd[j] * c;
+            let (lo, hi) = if sd.is_finite() { (th[j] - mult * sd, th[j] + mult * sd) } else { (fi.lower[j], fi.upper[j]) };
+            let kind = if !fi.identifiable[j] || !sd.is_finite() || (lo <= lb && hi >= ub) { VerdictKind::NotDetermined }
                 else if hi >= ub { VerdictKind::LowerOnly }
                 else if lo <= lb { VerdictKind::UpperOnly }
                 else if f.log && hi - lo > 2.0 { VerdictKind::Poor }
@@ -909,8 +915,8 @@ impl Compiled {
         }
         let m = keep.len();
         let mut cov = vec![0.0; n * n];
-        for a in 0..m { for b in 0..m { cov[keep[a] * n + keep[b]] = fi.cov[a * m + b]; } }
-        Ok(Quick { verdicts: out, corr: fi.corr, keep, cov })
+        for a in 0..m { for b in 0..m { cov[keep[a] * n + keep[b]] = fi.cov[a * m + b] * c * c; } }
+        Ok(Quick { verdicts: out, corr: fi.corr, keep, cov, mult })
     }
 
     /// Goodness of fit at theta: sums of squares per measured quantity (one Measured column of one data set, over
@@ -1008,7 +1014,9 @@ impl VerdictKind {
 /// parameters that are not noise levels, row-major), and the covariance over all free parameters (row-major, on
 /// their scales; 0 for noise levels).
 #[derive(Clone, Debug)]
-pub struct Quick { pub verdicts: Vec<Option<Verdict>>, pub corr: Vec<f64>, pub keep: Vec<usize>, pub cov: Vec<f64> }
+pub struct Quick { pub verdicts: Vec<Option<Verdict>>, pub corr: Vec<f64>, pub keep: Vec<usize>, pub cov: Vec<f64>,
+                   /// The 95% multiplier of a standard error: 1.96 with the errors known, Student's t when estimated.
+                   pub mult: f64 }
 
 /// Goodness of fit: n measurements, k estimated parameters (n_noise of them noise levels), and per series sums.
 #[derive(Clone, Debug)]

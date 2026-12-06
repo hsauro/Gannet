@@ -100,7 +100,7 @@ pub const EST_HEAD: [&str; 8] = ["Parameter", "Initial guess", "Fitted", "Std er
 pub const EST_TIPS: [(&str, &str); 4] = [
     ("Std error", "One standard deviation of the estimate, from the curvature of the fit at the best values (Fisher information)."),
     ("Rel. error", "Standard error as a percentage of the fitted value."),
-    ("+/-", "Half-width of a symmetric 95% interval: 1.96 x the standard error."),
+    ("+/-", "Half-width of a symmetric 95% interval: about 2 x the standard error (1.96 when the data give the errors, a little more when the errors are estimated from the data)."),
     ("95% interval", "From the profile if one was run (Uncertainty tab), else from the curvature. It can be uneven: log-scale parameters, range limits."),
 ];
 
@@ -125,7 +125,7 @@ pub fn estimate_rows(c: &Compiled, s: &FitSummary, quick: Option<&Quick>, profil
         let v = f.unscale(s.theta[k]);
         let init = start.get(k).map_or("-".to_string(), |&x| num(f.unscale(x)));
         let (se_s, rel, pm) = match se[k] {
-            Some(e) => (num(e), if v != 0.0 { format!("{:.1}%", 100.0 * e / v.abs()) } else { "-".into() }, num(1.96 * e)),
+            Some(e) => (num(e), if v != 0.0 { format!("{:.1}%", 100.0 * e / v.abs()) } else { "-".into() }, num(quick.map_or(1.96, |q| q.mult) * e)),
             None => ("-".into(), "-".into(), "-".into()),
         };
         let vd = best_verdict(quick, profiles, k);

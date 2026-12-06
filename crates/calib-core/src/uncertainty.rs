@@ -92,19 +92,9 @@ pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, parametric: bool, se
     Ok(BootResult { params, n_used: used.len(), n_failed: b.n_failed, parametric, thetas: used.iter().flat_map(|x| x.iter().copied()).collect() })
 }
 
-/// The two-sided 95% multiplier of a standard error estimated with `df` degrees of freedom: Student's t (exact for 1
-/// and 2; a Cornish-Fisher expansion from 3 on, within 1% at 3 and closer beyond), tending to 1.96 for many.
-pub fn t95(df: usize) -> f64 {
-    match df {
-        0 | 1 => 12.706204736174698,
-        2 => 4.302652729749464,
-        _ => {
-            let (z, v) = (1.959963984540054_f64, df as f64);
-            z + (z.powi(3) + z) / (4.0 * v) + (5.0 * z.powi(5) + 16.0 * z.powi(3) + 3.0 * z) / (96.0 * v * v)
-                + (3.0 * z.powi(7) + 19.0 * z.powi(5) + 17.0 * z.powi(3) - 15.0 * z) / (384.0 * v.powi(3))
-        }
-    }
-}
+/// The two-sided 95% multiplier of a standard error estimated with `df` degrees of freedom: Student's t quantile,
+/// from the engine (exact), tending to 1.96 for many.
+pub fn t95(df: usize) -> f64 { roadrunner_nitro::fit::t_quantile(0.975, df as f64) }
 
 /// Where a prediction band comes from.
 pub enum Band<'a> {
@@ -160,7 +150,26 @@ impl Compiled {
 
     pub fn free_param(&self, k: usize) -> &FreeParam { &self.free[k] }
 
-    /// The multiplier of a 95% band from the covariance: Student's t with (measurements - estimated values) degrees
-    /// of freedom, as the error levels are estimated from the same data.
-    pub fn band_multiplier(&self) -> f64 { t95(self.def.measurements.len().saturating_sub(self.free.len())) }
+    /// The degrees of freedom of the error levels estimated from the data: measurements less the model's estimated
+    /// parameters (the error levels not counted). None when no error is estimated: the data give them all.
+    pub fn error_dof(&self) -> Option<f64> {
+        if !self.free.iter().any(|f| f.kind == ParamKind::Noise) { return None; }
+        let p = self.free.iter().filter(|f| f.kind != ParamKind::Noise).count();
+        Some(self.def.measurements.len() as f64 - p as f64)
+    }
+
+    /// The multiplier of a 95% interval or band from the covariance: Student's t with `error_dof` degrees of freedom
+    /// when an error level is estimated, 1.96 when the data give the errors.
+    pub fn band_multiplier(&self) -> f64 {
+        match self.error_dof() { Some(d) => roadrunner_nitro::fit::t_quantile(0.975, d), None => 1.959963984540054 }
+    }
+
+    /// The factor that turns an error level estimated by maximum likelihood (its square the residual sum of squares
+    /// over n) into the usual estimate (over n - p): sqrt(n / (n - p)); 1 when no error is estimated.
+    pub fn error_correction(&self) -> f64 {
+        match self.error_dof() {
+            Some(d) => (self.def.measurements.len() as f64 / d).sqrt(),
+            None => 1.0,
+        }
+    }
 }
