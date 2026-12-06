@@ -102,19 +102,33 @@ fn ensemble_prediction_widens_where_models_disagree() {
             std::thread::sleep(Duration::from_millis(20));
         };
         let q = c.quick(&s.theta).unwrap();
-        models.push((name.clone(), c, s.theta.clone(), q.cov.clone(), ModelFit::of(name, &compile(pp, ii).unwrap(), &s)));
+        models.push((name.clone(), std::sync::Arc::new(c), s.theta.clone(), q.cov.clone(), ModelFit::of(name, &compile(pp, ii).unwrap(), &s)));
     }
     let cmp = compare(&models.iter().map(|m| m.4.clone()).collect::<Vec<_>>()).unwrap();
     let weight = |n: &str| cmp.rows.iter().find(|r| r.name == n).unwrap().weight;
-    let members: Vec<Member> = models.iter().map(|m| Member { name: &m.0, weight: weight(&m.0), compiled: &m.1, theta: &m.2, cov: Some(&m.3) }).collect();
+    let members: Vec<Member> = models.iter().map(|m| Member { name: &m.0, weight: weight(&m.0), compiled: &m.1, theta: &m.2, cov: Some(&m.3), boot: None }).collect();
     let curves = ensemble_predict(&members, 0, 30.0, None).unwrap();
     assert_eq!(curves.len(), 2, "S1 and S2");
     assert_eq!(curves[0].models.len(), 2, "the model with no weight is left out");
     println!("{}", ensemble_summary(&curves));
     assert!(ensemble_summary(&curves).starts_with("The models agree"), "{}", ensemble_summary(&curves));
 
+    // the same ensemble with each model's band from its bootstrap: a band of similar width around the same mean
+    let boot_models: Vec<(std::sync::Arc<calib_core::Compiled>, Vec<f64>)> = models[..2].iter().map(|m| (m.1.clone(), m.2.clone())).collect();
+    let boots = calib_core::bootstrap_models(&boot_models, 30, true, 7, 0, &|_, _, _| false).unwrap();
+    assert_eq!(boots.len(), 2);
+    let booted: Vec<Member> = models[..2].iter().zip(&boots).map(|(m, b)| Member { name: &m.0, weight: weight(&m.0), compiled: &m.1, theta: &m.2, cov: None, boot: Some(b) }).collect();
+    let bc = ensemble_predict(&booted, 0, 30.0, None).unwrap();
+    let (f, b) = (&curves[1], &bc[1]);
+    let mid = f.times.len() / 4;
+    let (wf, wb) = (f.upper[mid] - f.lower[mid], b.upper[mid] - b.lower[mid]);
+    println!("S2 band width at t = {:.1}: Fisher {wf:.3}, bootstrap {wb:.3}", f.times[mid]);
+    assert!((b.value[mid] - f.value[mid]).abs() < 1e-6, "the same mean");
+    assert!(b.lower[mid] < b.value[mid] && b.value[mid] < b.upper[mid]);
+    assert!(wb > 0.3 * wf && wb < 3.0 * wf, "bootstrap and Fisher bands of the same order");
+
     // the main model and the one without degradation, weighted alike: S2 far apart, and the band holds both
-    let even: Vec<Member> = [0, 2].iter().map(|&i| Member { name: &models[i].0, weight: 0.5, compiled: &models[i].1, theta: &models[i].2, cov: Some(&models[i].3) }).collect();
+    let even: Vec<Member> = [0, 2].iter().map(|&i| Member { name: &models[i].0, weight: 0.5, compiled: &models[i].1, theta: &models[i].2, cov: Some(&models[i].3), boot: None }).collect();
     let curves = ensemble_predict(&even, 0, 30.0, None).unwrap();
     let s2 = curves.iter().find(|c| c.column == "S2").unwrap();
     for t in 0..s2.times.len() {

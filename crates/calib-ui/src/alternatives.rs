@@ -37,6 +37,12 @@ pub struct AltScreen {
     pred_run: usize,
     pred_t_end: f64,
     pred_dose: Option<f64>,
+    /// Band from each model's bootstrap rather than its Fisher information.
+    use_boot: bool,
+    boot_n: usize,
+    /// The bootstrap of every fitted model (in the order of `done`), running or finished.
+    boot_task: Option<calib_core::Task<Vec<Vec<f64>>>>,
+    boots: Option<Result<Vec<Vec<f64>>, String>>,
     /// The ensemble prediction and its summary in words.
     pred: Option<Result<(Vec<EnsembleCurve>, String), String>>,
     /// The centre shows the search over switches instead of a model.
@@ -58,6 +64,12 @@ impl AltScreen {
     pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, main: Option<Result<Arc<Compiled>, String>>, rev: u64) -> bool {
         if self.starts == 0 { self.starts = 5; }
         self.poll(ui.ctx());
+        if let Some(t) = &mut self.boot_task {
+            match t.take() {
+                Some(r) => { self.boots = Some(r); self.boot_task = None; self.pred = None; }
+                None => ui.ctx().request_repaint_after(Duration::from_millis(150)),
+            }
+        }
         self.poll_search(ui.ctx(), project, info, &main);
         let mut changed = false;
         self.sel = self.sel.min(project.alternatives.len());
@@ -293,13 +305,44 @@ impl AltScreen {
             }
             if ui.add(Button::new("Predict").accent(Accent::Blue).size(ButtonSize::Small)).clicked() {
                 let quick: Vec<Option<Vec<f64>>> = self.done.iter().map(|d| d.compiled.quick(&d.summary.theta).ok().map(|q| q.cov)).collect();
-                let members: Vec<Member> = self.done.iter().zip(&quick).map(|(d, q)| Member {
+                let boots = match (&self.boots, self.use_boot) { (Some(Ok(b)), true) => Some(b), _ => None };
+                let members: Vec<Member> = self.done.iter().zip(&quick).enumerate().map(|(i, (d, q))| Member {
                     name: &d.name, weight: weights.iter().find(|w| w.0 == d.name).map_or(0.0, |w| w.1),
                     compiled: &d.compiled, theta: &d.summary.theta, cov: q.as_deref(),
+                    boot: boots.and_then(|b| b.get(i)).map(|v| v.as_slice()),
                 }).collect();
                 self.pred = Some(ensemble_predict(&members, self.pred_run, self.pred_t_end, self.pred_dose).map(|cs| { let s = ensemble_summary(&cs); (cs, s) }));
             }
         });
+        // where each model's own band comes from
+        if self.boot_n == 0 { self.boot_n = 200; }
+        let have_boot = matches!(self.boots, Some(Ok(_)));
+        ui.horizontal(|ui| {
+            ui.label("Each model's band from");
+            changed |= ui.radio_value(&mut self.use_boot, false, "its Fisher information").changed();
+            changed |= ui.add_enabled(have_boot, egui::RadioButton::new(self.use_boot, "its bootstrap"))
+                .on_disabled_hover_text("Run the bootstrap first").clicked() && { self.use_boot = true; true };
+        });
+        ui.horizontal(|ui| {
+            if let Some(t) = &self.boot_task {
+                let p = &t.progress;
+                let d = p.starts_done.load(std::sync::atomic::Ordering::Relaxed);
+                let per = self.boot_n.max(1);
+                ui.weak(format!("Bootstrap: model {} of {}, refit {} of {per}.", (d / per + 1).min(self.done.len()), self.done.len(), d % per));
+                if ui.add(Button::new("Stop").size(ButtonSize::Small).outline()).clicked() { t.cancel(); }
+            } else {
+                ui.add(egui::DragValue::new(&mut self.boot_n).range(20..=2000).suffix(" refits per model"));
+                if ui.add(Button::new(if have_boot { "Run the bootstrap again" } else { "Run the bootstrap" }).size(ButtonSize::Small).outline())
+                    .on_hover_text("Refit each model to data simulated from its fit (a parametric bootstrap): bands that do not rely on the Fisher approximation. Takes a while: the refits of every model.").clicked() {
+                    let models: Vec<(Arc<Compiled>, Vec<f64>)> = self.done.iter().map(|d| (d.compiled.clone(), d.summary.theta.clone())).collect();
+                    let (n, seed, threads, wake) = (self.boot_n, self.seed, self.settings.threads, ui.ctx().clone());
+                    self.boot_task = Some(calib_core::Task::spawn(move |cb| calib_core::bootstrap_models(&models, n, true, seed, threads, cb), move || wake.request_repaint()));
+                    self.boots = None;
+                }
+            }
+        });
+        if let Some(Err(e)) = &self.boots { ui.colored_label(ui.visuals().error_fg_color, format!("The bootstrap failed: {e}")); }
+        if !have_boot { self.use_boot = false; }
         if changed { self.pred = None; }
         match &self.pred {
             None => { ui.weak("Choose the run and press Predict."); }
@@ -465,7 +508,7 @@ impl AltScreen {
     }
 
     fn fit_all(&mut self, ctx: &egui::Context, project: &Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>, rev: u64) {
-        (self.done, self.failed, self.comparison, self.queue, self.pred) = (vec![], vec![], None, vec![], None);
+        (self.done, self.failed, self.comparison, self.queue, self.pred, self.boots, self.boot_task) = (vec![], vec![], None, vec![], None, None, None);
         match main {
             Some(Ok(c)) => self.queue.push(Planned { name: "Main model".into(), compiled: c.clone() }),
             Some(Err(e)) => self.failed.push(format!("Main model: {e}")),

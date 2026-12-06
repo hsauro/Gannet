@@ -288,9 +288,33 @@ pub struct EnsembleCurve {
     pub between: Vec<f64>,
 }
 
-/// A model's part in an ensemble: its name, Akaike weight, compiled problem, fitted values and covariance (None
-/// when the Fisher information is not available: the model then adds no uncertainty of its own).
-pub struct Member<'a> { pub name: &'a str, pub weight: f64, pub compiled: &'a crate::compile::Compiled, pub theta: &'a [f64], pub cov: Option<&'a [f64]> }
+/// A model's part in an ensemble: its name, Akaike weight, compiled problem and fitted values, and where its own
+/// band comes from: its bootstrap refits (members x free, row-major) when given, else its covariance (None when the
+/// Fisher information is not available: the model then adds no uncertainty of its own).
+pub struct Member<'a> {
+    pub name: &'a str,
+    pub weight: f64,
+    pub compiled: &'a crate::compile::Compiled,
+    pub theta: &'a [f64],
+    pub cov: Option<&'a [f64]>,
+    pub boot: Option<&'a [f64]>,
+}
+
+/// Bootstrap every model of an ensemble in turn (each `n` refits, parametric or not), reporting progress over all
+/// of them through `progress(done, total, best)`, which returns true to stop. The refits per model, in the order
+/// given.
+pub fn bootstrap_models(models: &[(std::sync::Arc<crate::compile::Compiled>, Vec<f64>)], n: usize, parametric: bool, seed: u64, threads: usize,
+                        progress: &(dyn Fn(usize, usize, f64) -> bool + Sync)) -> Result<Vec<Vec<f64>>, String> {
+    let total = n * models.len();
+    let mut out = vec![];
+    for (m, (c, theta)) in models.iter().enumerate() {
+        let cb = |done: usize, _: usize, best: f64| progress(m * n + done, total, best);
+        let b = crate::uncertainty::run_bootstrap(c, theta, n, parametric, seed + m as u64, threads, &cb)?;
+        if b.n_used == 0 { return Err("A bootstrap had no usable refits.".into()); }
+        out.push(b.thetas);
+    }
+    Ok(out)
+}
 
 /// Predict run `run` (from 0 to `t_end`, optionally at a new `dose`) with every model, and combine the
 /// predictions by Akaike weight: the mean, and a band from the total variance (within each model plus between
@@ -304,7 +328,8 @@ pub fn ensemble_predict(members: &[Member], run: usize, t_end: f64, dose: Option
     for m in &members {
         let zero;
         let cov = match m.cov { Some(c) => c, None => { zero = vec![0.0; m.theta.len() * m.theta.len()]; &zero[..] } };
-        let curves = m.compiled.predict(run, t_end, dose, m.theta, Band::Linear(cov)).map_err(|e| format!("{}: {e}", m.name))?;
+        let band = match m.boot { Some(b) => Band::Ensemble(b), None => Band::Linear(cov) };
+        let curves = m.compiled.predict(run, t_end, dose, m.theta, band).map_err(|e| format!("{}: {e}", m.name))?;
         per_model.push(curves);
     }
     let z = 1.959964;
