@@ -1,0 +1,872 @@
+% Model Calibration - a cookbook of recipes for using the app.
+% Build: pdflatex recipes.tex (twice, for the contents and cross-references).
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage[most]{tcolorbox}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------- colours and look
+\definecolor{accent}{HTML}{2563EB}
+\definecolor{soft}{HTML}{EEF3FD}
+\definecolor{note}{HTML}{B45309}
+\definecolor{notebg}{HTML}{FFF7E6}
+\definecolor{good}{HTML}{15803D}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\setlist{itemsep=0.25em, topsep=0.3em}
+
+\titleformat{\part}[display]{\normalfont\Large\bfseries\color{accent}}{Part \thepart}{0.4em}{\Huge}
+\titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{0.6em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textsf{Model Calibration: recipes}}
+\fancyhead[R]{\small\textsf{\leftmark}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ---------------------------------------------------------------- what is on screen
+% \ui{...}: a button, tab, menu item or choice, exactly as the screen shows it.
+\newcommand{\ui}[1]{\textsf{\textbf{#1}}}
+% \path{A > B}: a menu path.
+\newcommand{\menu}[1]{\textsf{\textbf{#1}}}
+% \file{...}: a file name.
+\newcommand{\file}[1]{\texttt{#1}}
+% \key{...}: a key.
+\newcommand{\key}[1]{\fbox{\footnotesize\textsf{#1}}}
+
+% ---------------------------------------------------------------- the recipe box
+% \begin{recipe}{Title}{label} ... \end{recipe}
+\newtcolorbox[auto counter]{recipebox}[1]{%
+  enhanced, breakable, colback=white, colframe=accent, boxrule=0.8pt, arc=2pt,
+  colbacktitle=accent, coltitle=white, fonttitle=\bfseries\sffamily,
+  title={Recipe \thetcbcounter: #1}, left=8pt, right=8pt, top=6pt, bottom=6pt,
+  before skip=10pt, after skip=12pt}
+\newenvironment{recipe}[2]{\refstepcounter{section}\label{#2}%
+  \addcontentsline{toc}{section}{\protect\numberline{\thesection}#1}\markboth{#1}{}%
+  \begin{recipebox}{#1}}{\end{recipebox}}
+
+% the parts of a recipe
+\newcommand{\when}{\par\textsf{\textbf{\color{accent}When to use it}}\par}
+\newcommand{\need}{\par\textsf{\textbf{\color{accent}You need}}\par}
+\newcommand{\steps}{\par\textsf{\textbf{\color{accent}Steps}}\par}
+\newcommand{\see}{\par\textsf{\textbf{\color{accent}What you should see}}\par}
+\newcommand{\more}{\par\textsf{\textbf{\color{accent}Going further}}\par}
+
+% a warning or tip inside a recipe
+\newtcolorbox{watch}{colback=notebg, colframe=note, boxrule=0.5pt, arc=2pt, left=6pt, right=6pt, top=3pt, bottom=3pt,
+  fontupper=\small, before upper={\textsf{\textbf{\color{note}Watch for: }}}}
+
+\renewcommand{\thesection}{\arabic{section}}
+
+\begin{document}
+
+% ================================================================ title
+\begin{titlepage}
+  \vspace*{3cm}
+  {\color{accent}\rule{\linewidth}{2pt}}\par\vspace{0.6cm}
+  {\Huge\bfseries\sffamily Model Calibration\par}
+  \vspace{0.3cm}
+  {\LARGE\sffamily Recipes: fitting models to data, step by step\par}
+  \vspace{0.6cm}
+  {\color{accent}\rule{\linewidth}{2pt}}\par
+  \vspace{1.5cm}
+  {\large Short, tested recipes for the things people do with the program: a first fit, dose responses,
+  experiments that differ, data in arbitrary units, checking what the data can tell, and comparing models.\par}
+  \vfill
+  {\sffamily For the desktop program \emph{Model Calibration}, which fits Antimony models with the
+  libroadrunner\_nitro engine.\par}
+  \vspace{0.3cm}
+  {\sffamily\today\par}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+% ================================================================ introduction
+\section*{How to use this book}
+\addcontentsline{toc}{section}{How to use this book}
+\markboth{How to use this book}{}
+
+Each recipe solves one problem. They are short, and you can read any of them on its own: when a recipe builds on
+another, it says which. Every recipe has the same parts:
+
+\begin{description}[font=\sffamily\bfseries\color{accent}, leftmargin=2.8cm, style=nextline]
+  \item[When to use it] the situation, in the words you would use about your experiment;
+  \item[You need] the model and data, and the recipe to do first, if any;
+  \item[Steps] what to click, in order;
+  \item[What you should see] the result, with the numbers the example files give, so you can tell that it worked;
+  \item[Going further] related things to try.
+\end{description}
+
+Words in \ui{this style} are on the screen exactly as written: buttons, tabs, menu items and choices.
+
+\paragraph{The example files.} Most recipes use the files in the folder \file{docs/usability}: models in
+\file{models} and data in \file{data}. The data were simulated from known values, so you can check the answers:
+the receptor data from $k_{on}=2$, $K_m=5$, $k_{off}=0.5$, and the decay data from $k_1=0.4$, $k_2=0.25$. A fit
+never gives back the true values exactly, because the data are noisy; the recipes quote what a fit gives.
+Appendix~\ref{app:files} lists the files and the answers.
+
+\paragraph{Start each recipe from a new project} (\menu{File > New}). When the program asks
+\ui{Save changes?}, choose \ui{Don't save} unless you want to keep the previous work.
+
+\paragraph{Guides.} Some recipes can also be followed inside the program. The \ui{I want to...} button in the top bar
+lists them; a guide strip then walks you through the steps on the usual screens. Guides can be turned off with
+\menu{View > Show guides}.
+
+% ================================================================ part I
+\part{Getting started}
+
+\section*{The map of the program}
+\addcontentsline{toc}{section}{The map of the program}
+\markboth{The map of the program}{}
+
+The program has two ways of working, switched with the large \ui{Setup} / \ui{Fit} control at the top left.
+
+\begin{description}[font=\sffamily\bfseries, leftmargin=1.6cm, style=nextline]
+  \item[Setup] three steps, listed down the left side:
+  \begin{enumerate}[label=\arabic*.]
+    \item \ui{Load model}: write the model in Antimony, or \ui{Open Antimony file...}. The right side says whether
+      the model is correct and draws a quick simulation.
+    \item \ui{Load data}: \ui{Import file...} (CSV or TSV) or \ui{Paste...}. The program guesses what each column
+      is (Time, Measured, Input, Group, an error column); the second row of the table shows its guess, and you can
+      change it.
+    \item \ui{Connect data to model}: which model quantity each measured column is, what was different in each
+      experiment (\ui{Conditions}), and how values are read. The model is drawn over the data as you go.
+  \end{enumerate}
+  A green dot beside a step means it is complete. When something must be fixed, the line at the top says what and
+  in which step.
+  \item[Fit] the parameter grid (tick what to estimate), \ui{Starts} and \ui{Run} at the bottom left, the fit plot
+  on the right, and tabs for the results: \ui{Results}, \ui{Statistics}, \ui{Estimates}, \ui{Uncertainty},
+  \ui{Predict} and \ui{Runs}.
+\end{description}
+
+The top bar also has \ui{PEtab view} (the problem in PEtab's tables, read-only), \ui{I want to...} (the guides)
+and \ui{Commands (Ctrl+K)}: a searchable list of everything the program can do. Type a word or two and press
+\key{Enter}.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.92\linewidth]{figures/load-model.png}
+  \caption{Setup, step 1: the model on the left, its check and quick simulation on the right.}
+\end{figure}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Your first fit}{r:first}
+\when
+You have a model and one time course, and want the parameter values that make the model match the data.
+
+\need
+\file{models/two\_step.ant} (S1 turns into S2, which is degraded; rate constants k1 and k2) and
+\file{data/task1\_decay.csv} (S1 and S2 measured over 15 minutes).
+
+\steps
+\begin{enumerate}
+  \item In \ui{Load model}, press \ui{Open Antimony file...} and choose \file{two\_step.ant}. The right side
+    reads \ui{Model OK: 2 species, 2 parameters that can be estimated.}
+  \item In \ui{Load data}, press \ui{Import file...} and choose \file{task1\_decay.csv}. The columns are guessed:
+    \texttt{time} is the Time, \texttt{S1} and \texttt{S2} are Measured.
+  \item Open \ui{Connect data to model}. It reads \ui{Column S1 is [S1]} and \ui{Column S2 is [S2]}: the columns
+    were matched to the model's species by name. The model, at its starting values, is drawn over the data.
+  \item Switch to \ui{Fit}. In the \ui{Parameters} grid, tick k1 and k2 in the \ui{Est} column, or press
+    \ui{Suggest} to let the program tick what the data can inform.
+  \item Press \ui{Run}.
+\end{enumerate}
+
+\see
+The fit plot shows the model through the data. The \ui{Results} tab lists k1 $\approx 0.39$ and
+k2 $\approx 0.25$, each \ui{well determined}, and an error level for S1 and for S2 (the program estimates how
+noisy each measured quantity is, unless the data give the errors).
+
+\begin{watch}
+If you press \ui{Run} with nothing ticked, the program asks first and offers \ui{Suggest and run}.
+\end{watch}
+
+\more
+Recipe~\ref{r:sure} (how sure you are), Recipe~\ref{r:starts} (did it find the best fit), Recipe~\ref{r:save}
+(save and report). To try the program without your own files: \menu{File > Open example: time course}.
+\end{recipe}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.92\linewidth]{figures/fit-workspace.png}
+  \caption{The Fit workspace after a fit: the results at the top left, the parameter grid below with Starts and
+  Run, the fit and the residuals on the right.}
+\end{figure}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{How sure are you of each value?}{r:sure}
+\when
+After a fit, you want to know how well the data pin each parameter down.
+
+\need
+A fit (Recipe~\ref{r:first}).
+
+\steps
+\begin{enumerate}
+  \item Read the \ui{Results} tab. Each estimate has a 95\% interval in brackets, a \ui{+/-} (half the width of a
+    symmetric interval: 1.96 standard errors) and a \ui{Verdict}.
+  \item For a closer look, open the \ui{Uncertainty} tab and press \ui{Check with profiles}. Each parameter is
+    moved away from its best value, the others refitted each time, to see how far it can go before the fit gets
+    clearly worse.
+\end{enumerate}
+
+\see
+The verdicts, in plain words:
+\begin{center}
+\begin{tabularx}{0.92\linewidth}{@{}lX@{}}
+\toprule
+\textsf{\textbf{Verdict}} & \textsf{\textbf{Meaning}} \\
+\midrule
+well determined & the data fix the value within a narrow interval \\
+poorly determined & the interval is wide: the data say little about it \\
+upper limit only / lower limit only & the data rule out values on one side only (from the profiles) \\
+not determined & the data do not fix it at all: any value fits about as well \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The first verdicts come from a quick estimate at the best fit (the Fisher information). Profiles take longer and
+follow the data more faithfully; once they have run, the verdicts come from them.
+
+\more
+Recipe~\ref{r:cantell} (when the data cannot tell), Recipe~\ref{r:boot} (the bootstrap).
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Did the fit find the best fit?}{r:starts}
+\when
+A fit can stop in a ``valley'' that is not the best one. You want to be sure it found the best fit.
+
+\need
+A project ready to fit.
+
+\steps
+\begin{enumerate}
+  \item Beside \ui{Starts} at the bottom left, pick \ui{5}, \ui{20} or \ui{50} (or type a number). Each start
+    begins from a different set of initial guesses within each parameter's range.
+  \item Press \ui{Run}.
+\end{enumerate}
+
+\see
+With one start, the \ui{Results} tab says \ui{The fit ran once, from the initial guesses. Run more starts (5 or more)
+to check that this is the best fit.} With several starts it says either that \ui{All} the starts reached the same
+best fit (good), or how many did. When the starts disagree, a small plot shows how much worse each start ended than
+the best, and a warning appears when few starts found the best fit: run more, or widen the ranges.
+
+\more
+\ui{Fit settings...} beside \ui{Run} chooses the method, a global search, the random seed and the number of
+threads. The defaults suit most problems.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Save your work, and write a report}{r:save}
+\when
+You want to keep a fit, come back to it later, or send it to a colleague.
+
+\need
+A fit.
+
+\steps
+\begin{enumerate}
+  \item \menu{File > Save as...} writes the project (model, data, settings and every fit) to a
+    \file{.calib} file. \menu{File > Open...} reads it back.
+  \item For a report, press \ui{Save report...} beside the statistics cards on the \ui{Results} tab. It writes one
+    HTML page (\file{calibration-report.html} by default).
+\end{enumerate}
+
+\see
+The report opens in any browser. It holds the fit plots, the estimates with their intervals and verdicts, how the
+fit ran, the fit statistics, the profiles and bootstrap if you ran them, a short glossary, and the model.
+
+\begin{watch}
+The \ui{Runs} tab keeps every fit you made in the project. Tick two to compare them side by side, or press
+\ui{Use as initial guess} to start the next fit from an earlier one.
+\end{watch}
+\end{recipe}
+
+% ================================================================ part II
+\part{Describing your experiment}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{A dose response read once it has settled}{r:dose}
+\when
+You measured a response at several doses, each once the system had settled (steady state), and the file gives a
+standard deviation for each value.
+
+\need
+\file{models/receptor.ant} (a receptor R activated by a ligand L; parameters kon, Km, koff) and
+\file{data/task2\_dose\_response.csv} (columns \texttt{L}, \texttt{Rp}, \texttt{Rp\_sd}).
+
+\steps
+\begin{enumerate}
+  \item Load the model and import the data. The column roles are guessed from their names: \texttt{L} is an
+    \ui{Input (sets an amount)} because the model has a quantity called L; \texttt{Rp} is \ui{Measured};
+    \texttt{Rp\_sd} is the error (SD) of \texttt{Rp}.
+  \item In \ui{Connect data to model}, check the lines the program filled in:
+    \begin{itemize}
+      \item the input column sets L at each dose;
+      \item with no Time column, \ui{Values are read} \ui{at steady state}, and each run starts at rest;
+      \item \ui{Errors:} \ui{from the error column}.
+    \end{itemize}
+  \item In \ui{Fit}, press \ui{Suggest}, then \ui{Run}.
+\end{enumerate}
+
+\see
+The fit plot draws the dose on a log axis. With the SDs given, the program does not estimate an error level for Rp.
+
+\begin{watch}
+Steady-state data alone often cannot separate two rates whose ratio sets the plateau (here kon and koff). Suggest
+may then leave one of them unticked, and says why in one sentence. Recipe~\ref{r:combine} adds a time course, which
+separates them.
+\end{watch}
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Two experiments together, and setting the dose of one}{r:combine}
+\when
+You have more than one experiment on the same system (here a dose response and a time course at one dose) and want
+one set of parameters that explains them all.
+
+\need
+Recipe~\ref{r:dose}, plus \file{data/task2\_time\_course\_L10.csv}: Rp over time after the ligand was added at
+level 10.
+
+\steps
+\begin{enumerate}
+  \item In \ui{Load data}, press \ui{Add data set} and import the time course. The list of \ui{Data sets} now has
+    two entries; select one to see and change it.
+  \item Select the time course and open \ui{Connect data to model}. Its file has no column for L, so the model
+    would run with its own value, L = 0. Set the dose: on the \ui{Conditions:} line press \ui{Change...}, pick L and
+    type 10.
+  \item In \ui{Fit}, tick kon, Km and koff (or \ui{Suggest}) and \ui{Run}.
+\end{enumerate}
+
+\see
+kon $\approx 1.91$, Km $\approx 4.2$, koff $\approx 0.54$. Under the estimates, \ui{Share of the total error per data
+set} shows which experiment weighs most in the fit: here the time course, at about 80\%.
+
+\begin{watch}
+If you forget the dose, the program warns that L is not set in the time course though the other data set varies it,
+and that the data set's name suggests L = 10. The warning is repeated at the top of the \ui{Results} tab.
+\end{watch}
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{A parameter that differs between groups}{r:groups}
+\when
+The same experiment was done on groups that should share most parameters but differ in one: two cell lines, a
+mutant and the wild type, treated and untreated.
+
+\need
+\file{models/receptor\_measured.ant} (Km and koff measured earlier; kon unknown) and
+\file{data/task3\_cell\_lines.csv} (columns \texttt{L}, \texttt{line}, \texttt{Rp}; \texttt{line} is \texttt{wt}
+or \texttt{ko}).
+
+\steps
+\begin{enumerate}
+  \item Load the model and the data. \texttt{line} holds text, so its role is \ui{Group (separates runs)}: each
+    value of \texttt{line} becomes runs of its own.
+  \item In \ui{Connect data to model}, the \ui{Conditions:} line now has a row for each group. Press
+    \ui{Change...}; under \texttt{ko}, add kon and choose \ui{unknown - estimate it}. The wild type keeps the
+    model's kon.
+  \item In \ui{Fit}, tick kon only (Km and koff were measured), and \ui{Run}.
+\end{enumerate}
+
+\see
+Two kon values: the wild type's (kon $\approx 1.89$) and the knockout's (kon (ko) $\approx 0.78$), both well
+determined, with intervals that do not overlap: the difference is real.
+
+\begin{watch}
+\ui{Suggest} here would tick Km and koff and leave kon out, explaining that steady-state data fix only the ratio.
+That is correct for the data, but not what you want when Km and koff are known: tick by hand.
+\end{watch}
+
+\more
+A value can also be \ui{shared}: one estimated value used by every run, in any data set, that marks it unknown with
+the same name.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Data from two labs with different noise}{r:labs}
+\when
+Several data sets measure the same quantity, but with different precision: two labs, two instruments, two batches.
+
+\need
+\file{models/receptor\_measured.ant}, \file{data/task4\_lab\_A.csv} and \file{data/task4\_lab\_B.csv} (the same
+time course, ligand at level 10; lab B's instrument is less precise).
+
+\steps
+\begin{enumerate}
+  \item Load the model and both files (the second with \ui{Add data set}).
+  \item In \ui{Connect data to model}, set L = 10 under \ui{Conditions:} for each lab. Lab B then reads that its
+    conditions are the same as lab A's.
+  \item Select lab B. On its \ui{Errors:} line, tick \ui{its own, separate from other data sets}.
+  \item In \ui{Fit}, tick kon and koff and \ui{Run}.
+\end{enumerate}
+
+\see
+kon $\approx 2.0$, koff $\approx 0.51$, and two error levels: lab A $\approx 0.025$, lab B $\approx 0.09$. Lab B's
+points count for less in the fit because they are noisier.
+
+\begin{watch}
+The error share then reads about 50\% for each lab. That is expected when each lab has its own error level: it does
+not mean the labs count equally.
+\end{watch}
+
+\more
+The \ui{Errors:} choice offers other kinds of error: \ui{estimated, grows with the value}, \ui{estimated, constant
+plus growing with the value}, \ui{estimated, robust to outliers}, errors relative to the data, and \ui{as a
+formula...}.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Data in arbitrary units: blots, plates, fluorescence}{r:scale}
+\when
+Your measurements are proportional to a model quantity, but in units of their own (band intensities, fluorescence),
+and each blot or plate may be scaled differently.
+
+\need
+\file{models/receptor\_measured.ant} and \file{data/task5\_blots.csv} (columns \texttt{time}, \texttt{blot},
+\texttt{band}; two blots exposed differently, ligand at level 10).
+
+\steps
+\begin{enumerate}
+  \item Load the model and the data. \texttt{blot} becomes a \ui{Group (separates runs)}.
+  \item In \ui{Connect data to model}, set L = 10 under \ui{Conditions:}.
+  \item Connect \texttt{band} to Rp, and change \ui{exactly} to \ui{times a scale factor}.
+  \item On the \ui{Scale:} line choose \ui{one scale factor per blot (each blot or plate)}.
+  \item In \ui{Fit}, tick kon (the scale factors are ticked already) and \ui{Run}.
+\end{enumerate}
+
+\see
+kon $\approx 1.74$, and a scale factor for each blot: about 894 for blot 1 and 1456 for blot 2. Blot 2 is about 1.6
+times brighter.
+
+\begin{watch}
+If you run with only the scale factors ticked, the program asks first: fitting only scale factors leaves every
+model parameter at its guess.
+\end{watch}
+
+\more
+\ui{times a scale factor, plus a background} adds an offset. \ui{as an expression...} measures any formula of model
+quantities, such as \texttt{R + Rp}. \ui{More} has \ui{Compare on a log scale (fold changes, log-normal data)}.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Something changes during the run: a washout}{r:washout}
+\when
+Partway through the experiment you changed something: a second dose, a washout, a drug added later.
+
+\need
+\file{models/receptor\_measured.ant} and \file{data/task6\_washout.csv} (ligand added at level 10 at time 0, washed
+out at time 6).
+
+\steps
+\begin{enumerate}
+  \item Load the model and the data, and set L = 10 under \ui{Conditions:}.
+  \item Press \ui{Something changes during the run (a dose added later, a washout)...}. A row appears:
+    \ui{at time [6], [L] becomes [0]}. Type the time and the new value.
+  \item In \ui{Fit}, tick kon and koff and \ui{Run}.
+\end{enumerate}
+
+\see
+The model rises, then falls after time 6 with the data. kon $\approx 1.93$, koff $\approx 0.48$.
+
+\more
+Add more rows for more changes. A change's value can also be unknown and estimated.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{The system had settled somewhere else first}{r:preeq}
+\when
+Before the experiment the cells sat under other conditions long enough to settle (overnight in serum, starved,
+pre-treated), and the run starts from there rather than from the model's initial values.
+
+\need
+\file{models/receptor\_measured.ant} and \file{data/task7\_preincubated.csv} (cells kept in ligand at 0.5, then at
+time 0 the ligand raised to 20).
+
+\steps
+\begin{enumerate}
+  \item Load the model and the data, and set L = 20 under \ui{Conditions:}.
+  \item On the \ui{Before each run, the system} line, choose \ui{is at rest under other conditions (for example
+    serum-starved)}.
+  \item In the list that appears, set L = 0.5.
+  \item In \ui{Fit}, tick kon and koff and \ui{Run}.
+\end{enumerate}
+
+\see
+The model starts at the level the cells settled at in L = 0.5, not at 0, and follows the data from there.
+kon $\approx 1.86$, koff $\approx 0.49$.
+
+\begin{watch}
+The visible hint that this recipe is needed: the model curve starts at 0 under a first data point that clearly is
+not.
+\end{watch}
+
+\more
+The same line has \ui{is at rest, with the inputs at 0}, \ui{is at rest under this run's conditions}, and
+\ui{starts at a time other than 0}.
+\end{recipe}
+
+% ================================================================ part III
+\part{Can you trust the answer?}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{When the data cannot tell}{r:cantell}
+\when
+A parameter comes out \ui{poorly determined} or \ui{not determined}, and you want to know what the data do say
+about it.
+
+\need
+\file{models/receptor\_measured.ant} and \file{data/task8\_high\_doses.csv} (a dose response at high ligand levels
+only).
+
+\steps
+\begin{enumerate}
+  \item Load the model and the data. In \ui{Fit}, tick kon and Km and \ui{Run}.
+  \item Read the verdicts: kon is \ui{well determined}; Km $\approx 3.5$ but \ui{poorly determined}, with an
+    interval from about 0.2 to 63.
+  \item Open the \ui{Uncertainty} tab and press \ui{Check with profiles}.
+\end{enumerate}
+
+\see
+Km's verdict changes to \ui{upper limit only}: the data rule out Km above about 15, but any smaller value fits as
+well. The reason: at high doses the response is saturated, and Km only matters at doses near Km.
+
+What to conclude: these data cannot fix Km. Keep the measured value, or measure at low doses.
+
+\more
+The lower plot's \ui{Profiles} view draws each profile; \ui{Enlarge} gives it the whole column.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{The bootstrap}{r:boot}
+\when
+You want uncertainty that does not rely on the fit being nearly linear: intervals from refitting many
+resampled copies of the data.
+
+\need
+A fit.
+
+\steps
+\begin{enumerate}
+  \item Open the \ui{Uncertainty} tab. Under \ui{Bootstrap}, set the \ui{Replicates} (200 is a good start) and press
+    \ui{Run the bootstrap}.
+  \item When it is done, press \ui{Show the bootstrap plots}, or pick \ui{Bootstrap} in the lower plot.
+\end{enumerate}
+
+\see
+A table with each parameter's median and 95\% interval over the refits, and histograms and pair plots. Pairs that
+lie along a line are correlated: the data fix a combination of them better than either one.
+
+\more
+The bootstrap's spread can also give the band of a prediction (Recipe~\ref{r:predict}).
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Use what you already know: priors}{r:prior}
+\when
+You know something about a parameter from earlier work (``about 5, give or take 1''), but not enough to fix it.
+
+\need
+A project ready to fit.
+
+\steps
+\begin{enumerate}
+  \item In the \ui{Parameters} grid, right-click the parameter's row and choose \ui{Set a prior...}.
+  \item Pick the kind: \ui{about a value, give or take an amount (normal)}, \ui{about a value, within a factor
+    (log-normal)}, \ui{anywhere between two values (uniform)} or \ui{about a value, heavier tails (Laplace)}, and
+    type its numbers.
+  \item \ui{Run}.
+\end{enumerate}
+
+\see
+The row is marked as having a prior, and the fit balances the data against what you said. The \ui{Estimates} tab
+lists the priors. The statistics -log L, AIC and BIC leave the priors out, so they still describe the fit to the
+data.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Predict a new experiment}{r:predict}
+\when
+You want to know what the fitted model predicts for an experiment you have not done: a longer run, or a new dose.
+
+\need
+A fit.
+
+\steps
+\begin{enumerate}
+  \item Open the \ui{Predict} tab. Choose the \ui{Run} to start from and \ui{Until time}; for a run with an input,
+    type the new dose.
+  \item Choose the \ui{Band from}: the quick estimate at the best fit, or the bootstrap (run it first,
+    Recipe~\ref{r:boot}).
+  \item Press \ui{Predict}.
+\end{enumerate}
+
+\see
+The prediction on the right, with its 95\% band dashed. A wide band says the data leave the prediction uncertain:
+that experiment would be informative.
+\end{recipe}
+
+% ================================================================ part IV
+\part{More than one model}
+
+The recipes in this part use the \ui{Alternatives} screen. It is for the step after a single fit, and nothing in it
+gets in the way of an ordinary fit. Open it from the small \ui{Compare with other models...} link on the
+\ui{Load model} step, or from \ui{Commands (Ctrl+K)}.
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Compare two models of the same data}{r:compare}
+\when
+You wonder whether a simpler model would do as well (``is this step needed?''), or which of two mechanisms the data
+support.
+
+\need
+A model and data set up as usual. To follow along: \menu{File > Open example: time course}.
+
+\steps
+\begin{enumerate}
+  \item Tick what to estimate in \ui{Fit} (or \ui{Suggest}). The second model follows these ticks by name.
+  \item Open the \ui{Alternatives} screen.
+  \item Make the second model:
+    \begin{itemize}
+      \item \ui{+ Variant of the main model}: the same model with a change. In the middle column, \ui{+ Fix a
+        parameter} (a value of 0 switches its term off) or \ui{+ Remove a reaction}. For the example, fix k2 at
+        0.25.
+      \item \ui{+ A model of its own...}: a different mechanism, in Antimony, starting from a copy of the main
+        model.
+    \end{itemize}
+  \item On the right, press \ui{Fit all}. Every included model is fitted to the same data, from several starts each.
+\end{enumerate}
+
+\see
+A verdict in bold (for the example: the variant is somewhat better supported, AICc 2.7 lower), the table, the
+nested test, and the fits over the data with a line colour per model. In the table:
+\begin{itemize}
+  \item \textbf{Delta}: each model's AICc above the best model's. Under 2, no real difference; over 10, decisive.
+  \item \textbf{Weight}: each model's share of the support among the models compared.
+\end{itemize}
+
+\begin{watch}
+This recipe has a guide: \ui{I want to...} $>$ \ui{compare two models of the same data}. Its chapter is
+\file{docs/manual/compare-two-models.md}.
+\end{watch}
+\end{recipe}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.92\linewidth]{figures/compare-guide.png}
+  \caption{The Alternatives screen after Fit all, with the guide strip at the top: the models on the left, the
+  selected model's changes in the middle, the comparison on the right.}
+\end{figure}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{How firm is the choice of model?}{r:stable}
+\when
+One model wins, and you want to know whether it would still win with slightly different data, and whether the extra
+freedom of the bigger model is needed.
+
+\need
+Recipe~\ref{r:compare}.
+
+\steps
+\begin{enumerate}
+  \item Read \ui{Nested models (likelihood-ratio test)} under the table. When one model is the other with something
+    taken away, it says whether the extra freedom fits better than chance would, with a p-value.
+  \item Beside \ui{How stable is the choice?}, set the number of resamples and press \ui{Bootstrap the choice}.
+\end{enumerate}
+
+\see
+A sentence such as ``Model B was the best supported in 88\% of 200 resamples of the data; Main model won 12\%: the
+choice is fairly but not fully stable'', and a \ui{Bootstrap wins} column in the table.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Predict with several models at once}{r:ensemble}
+\when
+No model wins clearly, and you want a prediction that takes all of them into account.
+
+\need
+Recipe~\ref{r:compare}.
+
+\steps
+\begin{enumerate}
+  \item In the comparison column, switch from \ui{Fits} to \ui{Ensemble prediction}.
+  \item Choose the \ui{Run} and the end time, and press \ui{Predict}.
+  \item Optionally, weight the models by their bootstrap wins instead of their Akaike weights, and take each
+    model's band from its bootstrap.
+\end{enumerate}
+
+\see
+The models' predictions averaged by their weights, with a band that adds each model's own uncertainty to how far
+the models disagree. A sentence says which of the two dominates.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Let the program search for the simplest model}{r:search}
+\when
+You have several candidate simplifications (parameters that might be 0, reactions that might be absent) and want the
+combination the data support best.
+
+\need
+Recipe~\ref{r:compare}.
+
+\steps
+\begin{enumerate}
+  \item On the \ui{Alternatives} screen, press \ui{Search over switches...}.
+  \item List the switches, with the same rows as a variant's changes.
+  \item Choose how to search: simplify from the main model one switch at a time while AICc falls, build up from the
+    simplest, or try every combination (up to 8 switches), and start it.
+\end{enumerate}
+
+\see
+The combinations tried, ranked by AICc, and the best. Add the best (or every one within 2 of it) as alternatives, to
+compare them as in Recipe~\ref{r:compare}.
+\end{recipe}
+
+% ================================================================ part V
+\part{Sharing}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{Exchange a problem with PEtab users}{r:petab}
+\when
+A colleague uses other tools that read PEtab, the standard format for fitting problems, or sends you a PEtab
+problem.
+
+\need
+A project (for example Recipe~\ref{r:combine}).
+
+\steps
+\begin{enumerate}
+  \item \menu{File > Export PEtab...} and pick a folder. The program writes the PEtab tables, the model as SBML
+    and \file{problem.yaml}.
+  \item To read one: \menu{File > Import PEtab...} and choose its \file{problem.yaml}.
+  \item \ui{PEtab view} at the top shows the problem as built, in PEtab's tables (read-only).
+\end{enumerate}
+
+\see
+After an export and import, the same data sets, columns and values, and the same fit to the last digit. A data set's
+name loses its punctuation (``Time course, L = 10'' comes back as ``Time course L 10''). When a part of a PEtab
+problem does not map exactly onto the screens, the import says so in a short list of notes.
+\end{recipe}
+
+% ---------------------------------------------------------------- recipe
+\begin{recipe}{A report of a model comparison}{r:cmpreport}
+\when
+You compared models (Recipe~\ref{r:compare}) and want to keep or send the result.
+
+\need
+Fit all done; optionally the bootstrap of the choice and an ensemble prediction.
+
+\steps
+\begin{enumerate}
+  \item Under the verdict, press \ui{Save comparison report...}.
+\end{enumerate}
+
+\see
+One HTML page (\file{model-comparison.html} by default): the verdict and how stable it is, what each model is, the
+table, the nested tests, each model's parameters side by side, the fits over each data set, the ensemble prediction
+if you made one, a short glossary, and the models' text.
+\end{recipe}
+
+% ================================================================ appendices
+\appendix
+\renewcommand{\thesection}{\Alph{section}}
+\setcounter{section}{0}
+
+\section{When something looks wrong}
+\label{app:wrong}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.38\linewidth}X@{}}
+\toprule
+\textsf{\textbf{What you see}} & \textsf{\textbf{What to do}} \\
+\midrule
+The \ui{Fit} switch does nothing & The line at the top names the first thing to fix in Setup and its step. \\
+The model sits at 0 under clearly non-zero data & Something was different in that experiment: set it under
+  \ui{Conditions:} (Recipe~\ref{r:combine}). \\
+A warning that a quantity ``is not set here, though another data set varies it'' & Set it under \ui{Conditions:};
+  the warning suggests the value when the data set's name contains it. \\
+The model starts at 0 but the first data point does not & The system had settled elsewhere first
+  (Recipe~\ref{r:preeq}). \\
+\ui{Run} asks ``Choose what to estimate first'' & Tick parameters, or press \ui{Suggest and run}. \\
+Only scale factors would be fitted & Tick the model parameters too, or \ui{Suggest and run} (Recipe~\ref{r:scale}). \\
+A parameter is \ui{not determined} or \ui{poorly determined} & The data cannot fix it: Recipe~\ref{r:cantell}. Fix
+  it at a known value, give it a prior (Recipe~\ref{r:prior}), or add data that inform it. \\
+Few starts found the best fit & Run more starts, or widen the parameter ranges (Recipe~\ref{r:starts}). \\
+One data set dominates the fit (over 80\% of the error) & Check its errors: is it much noisier, or are its errors
+  missing? Recipe~\ref{r:labs}. \\
+The fits are marked out of date & You changed the setup or a model since: run again. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Words used}
+\label{app:words}
+
+\begin{description}[font=\sffamily\bfseries, leftmargin=0cm, style=sameline]
+  \item[AIC, AICc, BIC] Fit scores that charge for each estimated value; lower is better. AICc corrects AIC for small
+    data sets; use it to compare models fitted to the same data.
+  \item[Akaike weight] A model's share of the support among the models compared.
+  \item[Bootstrap] Refitting many copies of the data, each drawn at random from the original, to see how much the
+    estimates vary.
+  \item[Condition] Something that was different in an experiment from the model's own values: a dose, a
+    temperature, a knockout.
+  \item[Error level] How noisy a measured quantity is (its standard deviation). Estimated by the program unless the
+    data give it.
+  \item[Group] A column that splits the data into runs of their own: cell lines, blots, patients.
+  \item[Input] A column that sets a model quantity for each row: usually a dose.
+  \item[-log L] The negative log-likelihood: how unlikely the data are under the fitted model. Lower is better.
+  \item[Nested models] Two models where one is the other with something taken away (a parameter fixed, a reaction
+    removed).
+  \item[Prior] What you knew about a parameter before these data.
+  \item[Profile] A parameter moved away from its best value, the others refitted each time, to see how far it can go
+    before the fit is clearly worse.
+  \item[Scale factor] An estimated number that converts the model's units into the measurement's arbitrary units.
+  \item[Start] One fit from one set of initial guesses. Several starts check that the best fit was found.
+  \item[Steady state] Where the system settles when nothing changes any more.
+\end{description}
+
+\section{The example files and their answers}
+\label{app:files}
+
+All in \file{docs/usability}. The receptor data were simulated from kon $= 2$, Km $= 5$, koff $= 0.5$; the decay data
+from k1 $= 0.4$, k2 $= 0.25$. The answers are what a fit gives.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}c>{\raggedright\arraybackslash}p{0.33\linewidth}>{\raggedright\arraybackslash}p{0.2\linewidth}X@{}}
+\toprule
+\textsf{\textbf{Recipe}} & \textsf{\textbf{Data}} & \textsf{\textbf{Model}} & \textsf{\textbf{Answer}} \\
+\midrule
+\ref{r:first} & task1\_decay.csv & two\_step.ant & k1 = 0.39, k2 = 0.25 \\
+\ref{r:combine} & task2\_dose\_response.csv, task2\_time\_course\_L10.csv & receptor.ant & kon = 1.91, Km = 4.2,
+  koff = 0.54; time course about 80\% of the error \\
+\ref{r:groups} & task3\_cell\_lines.csv & receptor\_measured.ant & kon (wt) = 1.89, kon (ko) = 0.78 \\
+\ref{r:labs} & task4\_lab\_A.csv, task4\_lab\_B.csv & receptor\_measured.ant & kon = 2.0, koff = 0.51; errors
+  0.025 (A), 0.09 (B) \\
+\ref{r:scale} & task5\_blots.csv & receptor\_measured.ant & kon = 1.74; scales 894 and 1456 \\
+\ref{r:washout} & task6\_washout.csv & receptor\_measured.ant & kon = 1.93, koff = 0.48 \\
+\ref{r:preeq} & task7\_preincubated.csv & receptor\_measured.ant & kon = 1.86, koff = 0.49 \\
+\ref{r:cantell} & task8\_high\_doses.csv & receptor\_measured.ant & kon = 1.98; Km = 3.5, upper limit only (below
+  about 15) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\end{document}
