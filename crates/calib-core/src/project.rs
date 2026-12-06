@@ -303,6 +303,9 @@ pub struct Project {
     /// Other models to fit to the same data and compare (an expert step; empty in the standard workflow).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<crate::alternatives::Alternative>,
+    /// The switches an automated search over variants tries, and how (an expert step).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<crate::alternatives::SearchSetup>,
 }
 
 /// Letters, digits and _ only (for generated ids).

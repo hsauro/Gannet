@@ -5,6 +5,7 @@
 
 use crate::{num, plots};
 use calib_core::alternatives::{reaction_ids, AltProject};
+use calib_core::{Search, SearchMethod, SearchSetup, Tried, candidate_alternative};
 use calib_core::{Alternative, Compiled, Comparison, Edit, EnsembleCurve, Member, ensemble_predict, ensemble_summary, FitEvent, FitJob, FitSummary, ModelFit, ModelInfo, ParamSetting, Project, Role, alt_project, compare};
 use elegance::{Accent, Button, ButtonSize, Checkbox};
 use std::sync::Arc;
@@ -38,6 +39,14 @@ pub struct AltScreen {
     pred_dose: Option<f64>,
     /// The ensemble prediction and its summary in words.
     pred: Option<Result<(Vec<EnsembleCurve>, String), String>>,
+    /// The centre shows the search over switches instead of a model.
+    search_view: bool,
+    search: Option<Search>,
+    search_queue: Vec<(Vec<bool>, Planned)>,
+    search_running: Option<(Vec<bool>, Planned, FitJob)>,
+    /// The current round's fitted candidates.
+    search_round: Vec<Tried>,
+    search_msg: Option<String>,
     /// The selected alternative as a project, for the revision and selection it was built at.
     preview: Option<(u64, usize, Result<AltProject, String>)>,
 }
@@ -49,6 +58,7 @@ impl AltScreen {
     pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, main: Option<Result<Arc<Compiled>, String>>, rev: u64) -> bool {
         if self.starts == 0 { self.starts = 5; }
         self.poll(ui.ctx());
+        self.poll_search(ui.ctx(), project, info, &main);
         let mut changed = false;
         self.sel = self.sel.min(project.alternatives.len());
         egui::Panel::left("calib_alt_list").resizable(true).default_size(260.0).min_size(200.0).show(ui, |ui| {
@@ -58,7 +68,9 @@ impl AltScreen {
             self.compare_panel(ui, project, info, &main, rev);
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("calib_alt_edit").show(ui, |ui| { changed |= self.editor(ui, project, info, rev); });
+            egui::ScrollArea::vertical().id_salt("calib_alt_edit").show(ui, |ui| {
+                if self.search_view { changed |= self.search_panel(ui, project, info, &main); } else { changed |= self.editor(ui, project, info, rev); }
+            });
         });
         changed
     }
@@ -68,12 +80,12 @@ impl AltScreen {
         ui.heading("Models");
         ui.weak("Each is fitted to the same data and compared with the main model.");
         ui.add_space(6.0);
-        if ui.selectable_label(self.sel == 0, "Main model (the one in Setup)").clicked() { self.sel = 0; }
+        if ui.selectable_label(self.sel == 0 && !self.search_view, "Main model (the one in Setup)").clicked() { (self.sel, self.search_view) = (0, false); }
         let mut remove = None;
         for (k, a) in project.alternatives.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 changed |= ui.add(Checkbox::new(&mut a.enabled, "").hide_label()).on_hover_text("Include it in Fit all").changed();
-                if ui.selectable_label(self.sel == k + 1, &a.name).on_hover_text(a.summary()).clicked() { self.sel = k + 1; }
+                if ui.selectable_label(self.sel == k + 1 && !self.search_view, &a.name).on_hover_text(a.summary()).clicked() { (self.sel, self.search_view) = (k + 1, false); }
                 if ui.add(Button::new("x").size(ButtonSize::Small).outline()).on_hover_text("Remove this alternative").clicked() { remove = Some(k); }
             });
             ui.weak(format!("    {}", a.summary()));
@@ -94,6 +106,11 @@ impl AltScreen {
             project.alternatives.push(Alternative::own_model(&name, &project.model));
             self.sel = project.alternatives.len();
             changed = true;
+        }
+        ui.add_space(12.0);
+        if ui.add(egui::Button::selectable(self.search_view, "Search over switches..."))
+            .on_hover_text("Let the program try combinations of switches (parameters fixed, reactions removed) and find the one the data support best").clicked() {
+            self.search_view = true;
         }
         let _ = info;
         changed
@@ -131,44 +148,7 @@ impl AltScreen {
             ui.add_space(6.0);
             if a.is_variant() {
                 ui.strong("Changes to the main model");
-                let mut remove = None;
-                for (j, e) in a.edits.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        match e {
-                            Edit::Fix { id, value } => {
-                                egui::ComboBox::from_id_salt(("calib_alt_fix", k, j)).selected_text(id.as_str()).show_ui(ui, |ui| {
-                                    for (p, v) in &info.params { if ui.selectable_label(id == p, p).clicked() { (*id, *value) = (p.clone(), *v); changed = true; } }
-                                });
-                                ui.label("fixed at");
-                                let sp = (value.abs() * 0.01).max(1e-3);
-                                changed |= ui.add(egui::DragValue::new(value).speed(sp).update_while_editing(false)
-                                    .custom_formatter(|v, _| num(v))).changed();
-                                ui.weak("(0 switches its term off)");
-                            }
-                            Edit::Remove { reaction } => {
-                                ui.label("reaction");
-                                egui::ComboBox::from_id_salt(("calib_alt_rm", k, j)).selected_text(reaction.as_str()).show_ui(ui, |ui| {
-                                    for r in &reactions { if ui.selectable_label(reaction == r, r).clicked() { *reaction = r.clone(); changed = true; } }
-                                });
-                                ui.label("removed");
-                            }
-                        }
-                        if ui.add(Button::new("x").size(ButtonSize::Small).outline()).clicked() { remove = Some(j); }
-                    });
-                }
-                if let Some(j) = remove { a.edits.remove(j); changed = true; }
-                ui.horizontal(|ui| {
-                    if ui.add(Button::new("+ Fix a parameter").size(ButtonSize::Small).outline()).clicked() {
-                        if let Some((p, v)) = info.params.iter().find(|(p, _)| !a.edits.iter().any(|e| matches!(e, Edit::Fix { id, .. } if id == p))) {
-                            a.edits.push(Edit::Fix { id: p.clone(), value: *v });
-                            changed = true;
-                        }
-                    }
-                    if !reactions.is_empty() && ui.add(Button::new("+ Remove a reaction").size(ButtonSize::Small).outline()).clicked() {
-                        a.edits.push(Edit::Remove { reaction: reactions[0].clone() });
-                        changed = true;
-                    }
-                });
+                changed |= edit_rows(ui, &mut a.edits, info, &reactions, ("calib_alt_edit", k));
             } else {
                 ui.horizontal(|ui| {
                     ui.strong("Its own model");
@@ -335,6 +315,155 @@ impl AltScreen {
         }
     }
 
+    /// The search over switches: its setup (switches, method), Start, progress and the ranked results.
+    fn search_panel(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>) -> bool {
+        let mut changed = false;
+        ui.heading("Search over switches");
+        ui.label("List the switches that might be needed or not: a parameter fixed (0 switches its term off), a reaction removed. The program fits combinations of them and finds the one the data support best (lowest AICc).");
+        ui.add_space(6.0);
+        let busy = self.searching();
+        let reactions = reaction_ids(&info.sbml);
+        let setup = project.search.get_or_insert_with(SearchSetup::default);
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.strong("Switches");
+            changed |= edit_rows(ui, &mut setup.switches, info, &reactions, ("calib_search_edit", 0));
+            ui.add_space(6.0);
+            ui.strong("How");
+            for m in SearchMethod::ALL { changed |= ui.radio_value(&mut setup.method, m, m.label()).changed(); }
+        });
+        let n = setup.switches.len();
+        let fits = match setup.method { SearchMethod::All => format!("{} models", 1usize << n.min(20)), _ => format!("at most {} models, usually fewer", 1 + n * (n + 1) / 2) };
+        if n == 0 { ui.weak("Add the switches to try."); }
+        else { ui.weak(format!("{n} {}: {fits}, each with {} starts.", if n == 1 { "switch" } else { "switches" }, self.starts)); }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if busy {
+                if ui.add(Button::new("Stop").size(ButtonSize::Small).outline()).clicked() {
+                    self.search_queue.clear();
+                    if let Some((_, _, j)) = &self.search_running { j.cancel(); }
+                    if let Some(s) = &mut self.search { s.done = true; }
+                }
+            } else if ui.add(Button::new("Start the search").accent(Accent::Blue)).clicked() {
+                let setup = project.search.clone().unwrap_or_default();
+                match Search::new(setup) {
+                    Ok(s) => { (self.search, self.search_msg, self.search_round) = (Some(s), None, vec![]); self.plan_round(ui.ctx(), project, info, main); }
+                    Err(e) => self.search_msg = Some(e),
+                }
+            }
+            ui.label("Starts per model");
+            ui.add_enabled(!busy, egui::DragValue::new(&mut self.starts).range(1..=200));
+        });
+        if let Some(m) = &self.search_msg { ui.colored_label(ui.visuals().warn_fg_color, m); }
+        if let Some((on, _, j)) = &self.search_running {
+            let s = self.search.as_ref().unwrap();
+            let done = j.progress.starts_done.load(std::sync::atomic::Ordering::Relaxed);
+            ui.weak(format!("Round {}: fitting {} (start {done}); {} more in this round.", s.round + 1, s.name(on), self.search_queue.len()));
+        }
+        let Some(s) = &self.search else { return changed };
+        if s.tried.is_empty() { return changed; }
+        ui.add_space(8.0);
+        if s.done { ui.label(egui::RichText::new(s.summary()).strong()); }
+        let mut add: Vec<Vec<bool>> = vec![];
+        egui::Grid::new("calib_search_table").striped(true).num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+            ui.strong("Model"); ui.strong("Estimated"); ui.strong("AICc"); ui.strong("Delta"); ui.end_row();
+            for (t, d) in s.ranked() {
+                ui.label(s.name(&t.on)).on_hover_text(&t.note);
+                ui.label(t.k.to_string());
+                if t.aicc.is_finite() { ui.label(num(t.aicc)); ui.label(format!("{d:.1}")); } else { ui.weak("not fitted"); ui.weak(&t.note); }
+                ui.end_row();
+            }
+        });
+        if s.done {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let r = s.ranked();
+                if ui.add(Button::new("Add the best as an alternative").size(ButtonSize::Small).outline()).clicked() {
+                    add.extend(r.iter().take(1).map(|x| x.0.on.clone()));
+                }
+                if ui.add(Button::new("Add all within 2 of the best").size(ButtonSize::Small).outline())
+                    .on_hover_text("Those the data cannot tell apart from the best: compare them, and average their predictions").clicked() {
+                    add.extend(r.iter().filter(|x| x.1 < 2.0).map(|x| x.0.on.clone()));
+                }
+            });
+        }
+        for on in add {
+            let a = candidate_alternative(s, &on);
+            // the main model itself, or one already there, is not added again
+            if a.edits.is_empty() || project.alternatives.iter().any(|b| b.is_variant() && b.edits == a.edits) { continue; }
+            project.alternatives.push(a);
+            changed = true;
+        }
+        changed
+    }
+
+    fn searching(&self) -> bool { self.search_running.is_some() || !self.search_queue.is_empty() }
+
+    /// Build and queue the search's next candidates (the main model as it is compiled; the others as variants).
+    fn plan_round(&mut self, ctx: &egui::Context, project: &Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>) {
+        let Some(s) = &self.search else { return };
+        let mut failed = vec![];
+        for on in s.candidates() {
+            let built = if on.iter().all(|x| !x) {
+                match main { Some(Ok(c)) => Ok(c.clone()), Some(Err(e)) => Err(e.clone()), None => Err("Setup still has red items.".into()) }
+            } else {
+                alt_project(project, info, &candidate_alternative(s, &on)).and_then(|ap| calib_core::compile(&ap.project, &ap.info)).map(Arc::new)
+            };
+            match built {
+                Ok(c) => self.search_queue.push((on.clone(), Planned { name: s.name(&on), compiled: c })),
+                Err(e) => failed.push(Tried { on, aicc: f64::INFINITY, k: 0, note: e }),
+            }
+        }
+        self.search_round = failed;
+        self.settings = project.fit.clone();
+        self.search_queue.reverse();
+        self.next_candidate(ctx, project, info, main);
+    }
+
+    fn next_candidate(&mut self, ctx: &egui::Context, project: &Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>) {
+        match self.search_queue.pop() {
+            Some((on, p)) => {
+                self.seed += 1;
+                let mut cfg = self.settings.config(self.seed);
+                cfg.starts = self.starts;
+                let wake = ctx.clone();
+                let job = FitJob::spawn(p.compiled.problem.clone(), p.compiled.start_theta(), cfg, move || wake.request_repaint());
+                self.search_running = Some((on, p, job));
+            }
+            None => {
+                // the round is over: record it, and plan the next unless the search has ended
+                let Some(s) = &mut self.search else { return };
+                if s.done { return; }
+                s.record(std::mem::take(&mut self.search_round));
+                if !s.done { self.plan_round(ctx, project, info, main); }
+            }
+        }
+    }
+
+    fn poll_search(&mut self, ctx: &egui::Context, project: &Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>) {
+        let Some((_, _, job)) = &mut self.search_running else { return };
+        ctx.request_repaint_after(Duration::from_millis(150));
+        let mut finished = None;
+        for e in job.poll() {
+            match e {
+                FitEvent::Finished(s) => { finished = Some(Ok(s)); break; }
+                FitEvent::Failed(m) => { finished = Some(Err(m)); break; }
+                _ => {}
+            }
+        }
+        let Some(r) = finished else { return };
+        let (on, p, _) = self.search_running.take().unwrap();
+        let t = match r {
+            Ok(s) => {
+                let f = ModelFit::of(&p.name, &p.compiled, &s);
+                let (_, aicc, _) = calib_core::tables::criteria(f.nllh, f.n, f.k);
+                Tried { on, aicc, k: f.k, note: String::new() }
+            }
+            Err(m) => Tried { on, aicc: f64::INFINITY, k: 0, note: format!("the fit failed: {m}") },
+        };
+        self.search_round.push(t);
+        self.next_candidate(ctx, project, info, main);
+    }
+
     fn fit_all(&mut self, ctx: &egui::Context, project: &Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>, rev: u64) {
         (self.done, self.failed, self.comparison, self.queue, self.pred) = (vec![], vec![], None, vec![], None);
         match main {
@@ -451,6 +580,49 @@ fn params(ui: &mut egui::Ui, project: &mut Project, k: usize, ap: &AltProject) -
                 a.params.push(s);
                 changed = true;
             }
+        }
+    });
+    changed
+}
+
+/// Editable rows of edits to the main model ("[k3] fixed at [0]", "reaction [J4] removed"), with + buttons.
+fn edit_rows(ui: &mut egui::Ui, edits: &mut Vec<Edit>, info: &ModelInfo, reactions: &[String], salt: (&str, usize)) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for (j, e) in edits.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            match e {
+                Edit::Fix { id, value } => {
+                    egui::ComboBox::from_id_salt((salt.0, salt.1, j, "fix")).selected_text(id.as_str()).show_ui(ui, |ui| {
+                        for (p, v) in &info.params { if ui.selectable_label(id == p, p).clicked() { (*id, *value) = (p.clone(), *v); changed = true; } }
+                    });
+                    ui.label("fixed at");
+                    let sp = (value.abs() * 0.01).max(1e-3);
+                    changed |= ui.add(egui::DragValue::new(value).speed(sp).update_while_editing(false).custom_formatter(|v, _| num(v))).changed();
+                    ui.weak("(0 switches its term off)");
+                }
+                Edit::Remove { reaction } => {
+                    ui.label("reaction");
+                    egui::ComboBox::from_id_salt((salt.0, salt.1, j, "rm")).selected_text(reaction.as_str()).show_ui(ui, |ui| {
+                        for r in reactions { if ui.selectable_label(reaction == r, r).clicked() { *reaction = r.clone(); changed = true; } }
+                    });
+                    ui.label("removed");
+                }
+            }
+            if ui.add(Button::new("x").size(ButtonSize::Small).outline()).clicked() { remove = Some(j); }
+        });
+    }
+    if let Some(j) = remove { edits.remove(j); changed = true; }
+    ui.horizontal(|ui| {
+        if ui.add(Button::new("+ Fix a parameter").size(ButtonSize::Small).outline()).clicked() {
+            if let Some((p, v)) = info.params.iter().find(|(p, _)| !edits.iter().any(|e| matches!(e, Edit::Fix { id, .. } if id == p))) {
+                edits.push(Edit::Fix { id: p.clone(), value: *v });
+                changed = true;
+            }
+        }
+        if !reactions.is_empty() && ui.add(Button::new("+ Remove a reaction").size(ButtonSize::Small).outline()).clicked() {
+            edits.push(Edit::Remove { reaction: reactions[0].clone() });
+            changed = true;
         }
     });
     changed

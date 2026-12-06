@@ -349,3 +349,126 @@ pub fn ensemble_summary(curves: &[EnsembleCurve]) -> String {
         _ => "The models agree: the band is mostly each model's own uncertainty.".into(),
     }
 }
+
+/// How a search over switches proceeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchMethod {
+    /// From the main model, apply one more switch at a time while that lowers AICc.
+    #[default]
+    Backward,
+    /// From the simplest model (every switch applied), take one switch back at a time while that lowers AICc.
+    Forward,
+    /// Every combination of the switches (up to 2^8 models).
+    All,
+}
+
+impl SearchMethod {
+    pub const ALL: [SearchMethod; 3] = [SearchMethod::Backward, SearchMethod::Forward, SearchMethod::All];
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchMethod::Backward => "from the main model, simplify while the data allow it",
+            SearchMethod::Forward => "from the simplest model, add back while the data need it",
+            SearchMethod::All => "every combination",
+        }
+    }
+}
+
+/// The most switches an exhaustive search takes on.
+pub const MAX_ALL_SWITCHES: usize = 8;
+
+/// The search's setup, saved with the project: the candidate switches and the method.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchSetup {
+    pub switches: Vec<Edit>,
+    #[serde(default)]
+    pub method: SearchMethod,
+}
+
+/// One model the search fitted: which switches it applies, and its AICc (infinite when it could not be fitted).
+#[derive(Clone, Debug)]
+pub struct Tried { pub on: Vec<bool>, pub aicc: f64, pub k: usize, pub note: String }
+
+/// A search in progress: propose candidates, record their AICc, until no step improves.
+#[derive(Clone, Debug)]
+pub struct Search {
+    pub setup: SearchSetup,
+    pub tried: Vec<Tried>,
+    pub best: Option<usize>,
+    pub round: usize,
+    pub done: bool,
+}
+
+impl Search {
+    pub fn new(setup: SearchSetup) -> Result<Search, String> {
+        if setup.switches.is_empty() { return Err("Add at least one switch to search over.".into()); }
+        if setup.method == SearchMethod::All && setup.switches.len() > MAX_ALL_SWITCHES {
+            return Err(format!("Every combination of {} switches is {} models; use at most {MAX_ALL_SWITCHES}, or a stepwise search.", setup.switches.len(), 1u64 << setup.switches.len()));
+        }
+        Ok(Search { setup, tried: vec![], best: None, round: 0, done: false })
+    }
+
+    /// The models to fit next (each as on/off per switch); empty once the search is over.
+    pub fn candidates(&self) -> Vec<Vec<bool>> {
+        if self.done { return vec![]; }
+        let n = self.setup.switches.len();
+        let seen = |c: &Vec<bool>| self.tried.iter().any(|t| &t.on == c);
+        match (self.setup.method, self.best) {
+            (SearchMethod::All, _) => (0..1usize << n).map(|m| (0..n).map(|i| m >> i & 1 == 1).collect()).filter(|c| !seen(c)).collect(),
+            (SearchMethod::Backward, None) => vec![vec![false; n]],
+            (SearchMethod::Forward, None) => vec![vec![true; n]],
+            (m, Some(b)) => {
+                let from = &self.tried[b].on;
+                // backward applies one more switch; forward takes one back
+                (0..n).filter(|&i| from[i] == (m == SearchMethod::Forward)).map(|i| { let mut c = from.clone(); c[i] = !c[i]; c }).filter(|c| !seen(c)).collect()
+            }
+        }
+    }
+
+    /// Record a round of fitted candidates; the search ends when the round improves nothing (or for All, at once).
+    pub fn record(&mut self, round: Vec<Tried>) {
+        let before = self.best.map(|b| self.tried[b].aicc);
+        self.tried.extend(round);
+        self.round += 1;
+        let best = self.tried.iter().enumerate().filter(|(_, t)| t.aicc.is_finite()).min_by(|a, b| a.1.aicc.total_cmp(&b.1.aicc)).map(|(i, _)| i);
+        self.best = best;
+        let improved = match (before, best) { (None, Some(_)) => true, (Some(a), Some(b)) => self.tried[b].aicc < a, _ => false };
+        if self.setup.method == SearchMethod::All || !improved || self.candidates().is_empty() { self.done = true; }
+    }
+
+    /// The edits a candidate applies.
+    pub fn edits(&self, on: &[bool]) -> Vec<Edit> { self.setup.switches.iter().zip(on).filter(|x| *x.1).map(|x| x.0.clone()).collect() }
+
+    /// A candidate's name: "main model", or its switches ("k3 fixed at 0 + reaction J4 removed").
+    pub fn name(&self, on: &[bool]) -> String {
+        let e = self.edits(on);
+        if e.is_empty() { "main model".into() } else { e.iter().map(Edit::describe).collect::<Vec<_>>().join(" + ") }
+    }
+
+    /// The tried models, best first, with AICc above the best.
+    pub fn ranked(&self) -> Vec<(&Tried, f64)> {
+        let best = self.best.map_or(f64::NAN, |b| self.tried[b].aicc);
+        let mut v: Vec<(&Tried, f64)> = self.tried.iter().map(|t| (t, t.aicc - best)).collect();
+        v.sort_by(|a, b| a.0.aicc.total_cmp(&b.0.aicc));
+        v
+    }
+
+    /// The outcome in words.
+    pub fn summary(&self) -> String {
+        let Some(b) = self.best else { return "No model could be fitted.".into() };
+        let r = self.ranked();
+        let best = &self.tried[b];
+        let close: Vec<String> = r.iter().skip(1).filter(|x| x.1 < 2.0).map(|x| self.name(&x.0.on)).collect();
+        let mut s = format!("Best supported: {} ({} models fitted).", self.name(&best.on), self.tried.len());
+        if !close.is_empty() {
+            s += &format!(" Within 2 of its AICc, so not clearly worse: {}. Add them as alternatives to compare their predictions.", close.join("; "));
+        }
+        s
+    }
+}
+
+/// A search candidate as an alternative (a variant of the main model).
+pub fn candidate_alternative(search: &Search, on: &[bool]) -> Alternative {
+    let mut a = Alternative::variant(&search.name(on));
+    a.edits = search.edits(on);
+    a
+}

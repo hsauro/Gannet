@@ -124,3 +124,37 @@ fn ensemble_prediction_widens_where_models_disagree() {
     println!("{summary}");
     assert!(summary.contains("disagree") && summary.contains("S2"), "{summary}");
 }
+
+#[test]
+fn search_over_switches_finds_the_supported_model() {
+    use calib_core::{Search, SearchMethod, SearchSetup, Tried, candidate_alternative};
+    let (p, info) = main_project();
+    let switches = vec![
+        Edit::Fix { id: "k1".into(), value: 0.4 },
+        Edit::Fix { id: "k2".into(), value: 0.25 },
+        Edit::Remove { reaction: "J2".into() },
+    ];
+    let mut bests = vec![];
+    for method in [SearchMethod::All, SearchMethod::Backward, SearchMethod::Forward] {
+        let mut s = Search::new(SearchSetup { switches: switches.clone(), method }).unwrap();
+        while !s.done {
+            let round: Vec<Tried> = s.candidates().into_iter().map(|on| {
+                let a = candidate_alternative(&s, &on);
+                let ap = alt_project(&p, &info, &a).unwrap();
+                let f = fit(&a.name, &ap.project, &ap.info);
+                let (_, aicc, _) = calib_core::tables::criteria(f.nllh, f.n, f.k);
+                Tried { on, aicc, k: f.k, note: String::new() }
+            }).collect();
+            assert!(!round.is_empty());
+            s.record(round);
+        }
+        let best = &s.tried[s.best.unwrap()];
+        println!("{method:?}: {} after {} fits. {}", s.name(&best.on), s.tried.len(), s.summary());
+        assert!(!best.on[2], "{method:?}: a model without J2 cannot fit S2");
+        bests.push(best.on.clone());
+        if method == SearchMethod::All { assert_eq!(s.tried.len(), 8); } else { assert!(s.tried.len() < 8, "a stepwise search fits fewer models"); }
+    }
+    assert!(bests.iter().all(|b| b == &bests[0]), "the stepwise searches find what trying every combination finds: {bests:?}");
+    let too_many = SearchSetup { switches: vec![Edit::Fix { id: "k1".into(), value: 1.0 }; 9], method: SearchMethod::All };
+    assert!(Search::new(too_many).is_err());
+}
