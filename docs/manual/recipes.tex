@@ -199,7 +199,7 @@ probably here.
   \item[CSV file] A plain text table with the values separated by commas, as spreadsheet programs save it. The
     first row names the columns.
   \item[Error level] How noisy a measured quantity is: its standard deviation. The program estimates it unless the
-    data give it.
+    data give it, and lists it as a row such as \ui{error of S1} (Recipe~\ref{r:first}).
   \item[Estimate] A value the fit works out from the data, as opposed to one you give.
   \item[Fit] Finding the parameter values that make the model match the data as closely as the noise allows.
   \item[Group] A data column that splits the data into runs of their own: cell lines, blots, patients.
@@ -288,8 +288,30 @@ You have a model and one time course, and want the parameter values that make th
 
 \see
 The fit plot shows the model through the data. The \ui{Results} tab lists k1 $\approx 0.39$ and
-k2 $\approx 0.25$, each \ui{well determined}, and an error level for S1 and for S2 (the program estimates how
-noisy each measured quantity is, unless the data give the errors).
+k2 $\approx 0.25$, each \ui{well determined}, and two more rows, \ui{error of S1} and \ui{error of S2}.
+
+\par\textsf{\textbf{\color{accent}The ``error of S1'' rows}}\par
+\begin{itemize}
+  \item \textbf{What they are.} Each is the measurement error of one measured quantity: how much its measurements
+    scatter about the fitted curve, as a standard deviation, in the same units as the data. In the example time
+    course (\menu{File > Open example: time course}), \ui{error of S1} is 0.139: the S1 data lie typically about 0.14
+    from the curve, about two thirds of them within that distance and 95\% within twice it.
+  \item \textbf{Where they come from.} The data file gives no standard deviations, so the program estimates the
+    error from the data, as one more value of the fit: in effect, the typical size of the residuals, the distances
+    between the points and the curve. One error is estimated for each measured quantity, so S1 and S2 each get
+    their own.
+  \item \textbf{Why the fit needs them.} The error says how much each point should count, and it sets how sure the
+    estimates of k1 and k2 are: noisier data give wider intervals. Without it the program could fit the curve, but
+    not say how sure it is.
+  \item \textbf{Their verdict reads \ui{noise level}.} They are not parameters of the model, so they get no verdict
+    such as \ui{well determined}.
+  \item \textbf{When there are none.} If the data file gives a standard deviation for each value, an SD column such as
+    \texttt{Rp\_sd} in Recipe~\ref{r:dose}, the errors are known, and that quantity has no \ui{error of} row.
+  \item \textbf{To change them.} The \ui{Errors:} line of each measured column, in \ui{Connect data to model}, offers
+    other kinds of error, such as errors that grow with the value or one error per data set (Recipe~\ref{r:labs}).
+\end{itemize}
+The libroadrunner manual explains how the error is estimated, and why that works, in section 6.2, ``Loss functions and
+likelihood'' (``When $\sigma$ is not known'').
 
 \begin{watch}
 If you press \ui{Run} with nothing ticked, the program asks first and offers \ui{Suggest and run}.
@@ -713,6 +735,9 @@ For the dose-response example, the confidence band is a thin ribbon (kon, Km and
 the prediction interval is wider by about twice the error level of Rp, wide enough to hold the data points.
 
 \par\textsf{\textbf{\color{accent}How the band is computed}}\par
+In short, below. The libroadrunner manual explains it in full, with a worked example, in section 6.6, ``How sure is
+the fitted curve?''.
+
 The band is built from a standard error, but it is not one standard error wide: it reaches about two standard errors
 either side of the curve. At each point along the curve:
 \begin{enumerate}
