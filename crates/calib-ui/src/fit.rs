@@ -417,7 +417,8 @@ impl FitWorkspace {
             if r.clicked() { (self.ranges_open, self.ranges_pos) = (true, Some(r.rect.left_bottom() + egui::vec2(0.0, 4.0))); }
             ui.add_space(8.0);
             ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter").desired_width(110.0));
-            ui.add(Checkbox::new(&mut self.ticked_first, "Ticked first"));
+            ui.add(Checkbox::new(&mut self.ticked_first, "Ticked first"))
+                .on_hover_text("Show the parameters ticked to estimate at the top of the list. Only the order changes, not the fit.");
         });
         ui.add_space(2.0);
         egui::Panel::bottom("calib_run_row").show(ui, |ui| { changed |= self.run_row(ui, project, compiled, rev, issues); });
