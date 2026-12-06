@@ -710,6 +710,29 @@ Figure~\ref{fig:bands}. The two kinds of band answer different questions:
 For the dose-response example, the confidence band is a thin ribbon (kon, Km and koff are all well determined), and
 the prediction interval is wider by about twice the error level of Rp, wide enough to hold the data points.
 
+\par\textsf{\textbf{\color{accent}How the band is computed}}\par
+The band is built from a standard error, but it is not one standard error wide: it reaches about two standard errors
+either side of the curve. At each point along the curve:
+\begin{enumerate}
+  \item The fit gives the covariance matrix $C$ of the estimated parameters: their standard errors and how they are
+    correlated.
+  \item The program works out how sensitive the curve's value at that point is to each parameter: the vector $g$.
+  \item Together they give the standard error of the curve's value there, $\mathrm{SE}(x) = \sqrt{g^{\top} C\, g}$.
+  \item The band is the curve $\pm\ 1.96 \times \mathrm{SE}(x)$: a 95\% confidence band. It assumes roughly normal
+    errors and a model close to linear in its parameters near the best fit.
+\end{enumerate}
+A band of $\pm 1$ standard error would be about half as wide and cover only about 68\%. The width changes along the
+curve, because $g$ does: narrow where the data pin the curve down, wider where they do not.
+
+\textbf{From the bootstrap}, the band is not built from a standard error at all: the curve is drawn for every
+bootstrap refit, and the band runs between the 2.5\% and 97.5\% points of those curves at each $x$. It can be uneven
+above and below the curve, which suits strongly nonlinear models better.
+
+\textbf{With \ui{+ noise}}, the measurement noise $\sigma$ (the estimated error level, or the data's own SD) is added:
+the half-width is $1.96 \times \sqrt{\mathrm{SE}(x)^2 + \sigma^2}$. That is the 95\% prediction interval.
+
+The \ui{+/-} column on the \ui{Results} tab is the same idea applied to each parameter: 1.96 times its standard error.
+
 \begin{watch}
 A band from the Fisher information leaves out parameters the data do not fix. The program then names them above the
 plot; the bootstrap's band includes them. If many points fall outside the prediction interval, the error model may
