@@ -127,6 +127,106 @@ Appendix~\ref{app:files} lists the files and the answers.
 lists them; a guide strip then walks you through the steps on the usual screens. Guides can be turned off with
 \menu{View > Show guides}.
 
+\paragraph{New words.} The Glossary, next, explains the laboratory and modelling words the recipes use.
+
+% ================================================================ glossary
+\section*{Glossary}
+\addcontentsline{toc}{section}{Glossary}
+\markboth{Glossary}{}
+\label{glossary}
+
+The recipes use some words from the laboratory and some from model fitting. If a word is new to you, it is
+probably here.
+
+\subsection*{The experiments}
+
+\begin{description}[font=\sffamily\bfseries, leftmargin=0cm, style=sameline]
+  \item[Arbitrary units] Measurements whose numbers only mean something relative to each other, such as a band
+    intensity or a fluorescence reading. Twice the reading means twice as much, but the reading is not a
+    concentration. Recipe~\ref{r:scale} shows how to fit such data.
+  \item[Band intensity] How dark or bright a band is on a blot, measured by scanning it. It rises with the amount
+    of the protein in the band.
+  \item[Blot (western blot)] A common way to measure a protein. The proteins in a sample are separated by size on a
+    gel, moved onto a membrane (the blot), and the protein of interest is made visible with an antibody. It shows up
+    as a band. The band's intensity rises with the amount of protein, but each blot is developed and exposed a
+    little differently, so bands can only be compared within the same blot, not between blots.
+  \item[Cell line] A population of cells grown in the laboratory that all descend from the same original cells.
+    Two cell lines (for example a normal one and a knockout) can be compared under the same conditions.
+  \item[Dose] The amount or concentration of something added in an experiment: a drug, a hormone, a ligand.
+  \item[Dose response] An experiment that measures a response at several doses, usually once the system has
+    settled at each dose. Drawn with the dose along the horizontal axis, often on a log scale.
+  \item[Fluorescence] Light given off by a molecule when light of another colour shines on it. Many assays use a
+    fluorescent label and read its brightness; the reading is in arbitrary units.
+  \item[Knockout (ko)] Cells or organisms in which one gene has been switched off, so its protein is missing or
+    does not work. Compared with the wild type to learn what that protein does.
+  \item[Lab, instrument, batch] Different sources of the same kind of measurement. Each may be more or less precise,
+    so each may need its own measurement error (Recipe~\ref{r:labs}).
+  \item[Ligand] A molecule that binds to a receptor and changes what the receptor does. In the example model, the
+    ligand L activates the receptor R.
+  \item[Plate] A plastic plate with many small wells (often 96), each holding one sample, read by an instrument
+    such as a plate reader. Like blots, plates can differ in their overall brightness.
+  \item[Pre-incubation, serum, starvation] What cells are kept in before an experiment. Serum is the nutrient-rich
+    part of blood added to the growth medium; ``serum-starved'' cells were kept without it, to quieten them before
+    the experiment. Cells kept long enough under one condition settle there, and the experiment starts from that
+    state (Recipe~\ref{r:preeq}).
+  \item[Receptor] A protein, often on the cell surface, that is switched on when a ligand binds to it. In the
+    example model, R is the inactive receptor and Rp the active one.
+  \item[Replicate] A repeat of the same measurement, to see how much it varies.
+  \item[Standard deviation (SD)] How much repeated measurements of the same thing typically differ from their
+    average. A data file may give an SD beside each value; that is the value's error.
+  \item[Time course] An experiment that follows a quantity over time after something is changed (a dose added, a
+    drug washed out).
+  \item[Washout] Removing a drug or ligand partway through an experiment, usually by replacing the medium, and
+    following how the system recovers (Recipe~\ref{r:washout}).
+  \item[Wild type (wt)] The normal, unmodified form of a cell or organism, used as the reference for a knockout or
+    mutant.
+\end{description}
+
+\subsection*{The model and the fit}
+
+\begin{description}[font=\sffamily\bfseries, leftmargin=0cm, style=sameline]
+  \item[AIC, AICc, BIC] Scores of a fit that charge for each estimated value; lower is better. AICc corrects AIC
+    for small data sets. Use them to compare models fitted to the same data.
+  \item[Akaike weight] A model's share of the support among the models compared.
+  \item[Antimony] A short, readable text language for writing biochemical models: species, reactions and their
+    rates. The program reads models written in it.
+  \item[Bootstrap] Refitting many copies of the data, each made by drawing from the original at random, to see how
+    much the estimates vary.
+  \item[Condition] Something that was different in an experiment from the model's own values: a dose, a
+    temperature, a knockout.
+  \item[Confidence band] A shaded area around a fitted curve showing where the curve could lie, given how
+    uncertain the estimated values are.
+  \item[CSV file] A plain text table with the values separated by commas, as spreadsheet programs save it. The
+    first row names the columns.
+  \item[Error level] How noisy a measured quantity is: its standard deviation. The program estimates it unless the
+    data give it.
+  \item[Estimate] A value the fit works out from the data, as opposed to one you give.
+  \item[Fit] Finding the parameter values that make the model match the data as closely as the noise allows.
+  \item[Group] A data column that splits the data into runs of their own: cell lines, blots, patients.
+  \item[Input] A data column that sets a model quantity for each row, usually a dose.
+  \item[-log L] The negative log-likelihood: how unlikely the data are under the fitted model. Lower is better.
+  \item[Nested models] Two models where one is the other with something taken away (a parameter fixed, a reaction
+    removed).
+  \item[Parameter] A number in the model, such as a rate constant. Some are known; the fit estimates the others.
+  \item[PEtab] A standard set of files for describing a fitting problem (the model, the data, the conditions), so
+    that different programs can exchange it.
+  \item[Prediction interval] A shaded area around a fitted curve showing where new measurements would fall: the
+    curve's uncertainty and the measurement noise together. Wider than the confidence band.
+  \item[Prior] What you knew about a parameter before these data, given as a range or a likely value.
+  \item[Profile] A parameter moved away from its best value, with the others refitted each time, to see how far it
+    can go before the fit gets clearly worse.
+  \item[Rate constant] A parameter that sets how fast a reaction goes, such as kon (how fast the receptor is
+    switched on) or koff (how fast it switches off).
+  \item[Residual] The difference between a data point and the model at that point.
+  \item[Run] One simulation of the model under one set of conditions, matching one experiment or one group of it.
+  \item[SBML] A standard file format for biochemical models, read by many programs. PEtab uses it.
+  \item[Scale factor] An estimated number that turns the model's concentrations into the measurement's arbitrary
+    units.
+  \item[Species] A chemical in the model whose amount changes over time, such as S1 or Rp.
+  \item[Start] One fit from one set of initial guesses. Several starts check that the best fit was found.
+  \item[Steady state] Where the system settles when nothing changes any more.
+\end{description}
+
 % ================================================================ part I
 \part{Getting started}
 
@@ -816,31 +916,6 @@ The fits are marked out of date & You changed the setup or a model since: run ag
 \end{tabularx}
 \end{center}
 
-\section{Words used}
-\label{app:words}
-
-\begin{description}[font=\sffamily\bfseries, leftmargin=0cm, style=sameline]
-  \item[AIC, AICc, BIC] Fit scores that charge for each estimated value; lower is better. AICc corrects AIC for small
-    data sets; use it to compare models fitted to the same data.
-  \item[Akaike weight] A model's share of the support among the models compared.
-  \item[Bootstrap] Refitting many copies of the data, each drawn at random from the original, to see how much the
-    estimates vary.
-  \item[Condition] Something that was different in an experiment from the model's own values: a dose, a
-    temperature, a knockout.
-  \item[Error level] How noisy a measured quantity is (its standard deviation). Estimated by the program unless the
-    data give it.
-  \item[Group] A column that splits the data into runs of their own: cell lines, blots, patients.
-  \item[Input] A column that sets a model quantity for each row: usually a dose.
-  \item[-log L] The negative log-likelihood: how unlikely the data are under the fitted model. Lower is better.
-  \item[Nested models] Two models where one is the other with something taken away (a parameter fixed, a reaction
-    removed).
-  \item[Prior] What you knew about a parameter before these data.
-  \item[Profile] A parameter moved away from its best value, the others refitted each time, to see how far it can go
-    before the fit is clearly worse.
-  \item[Scale factor] An estimated number that converts the model's units into the measurement's arbitrary units.
-  \item[Start] One fit from one set of initial guesses. Several starts check that the best fit was found.
-  \item[Steady state] Where the system settles when nothing changes any more.
-\end{description}
 
 \section{The example files and their answers}
 \label{app:files}
