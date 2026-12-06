@@ -58,6 +58,17 @@ pub(crate) struct PredictState {
     pub(crate) result: Option<Result<Vec<PredCurve>, String>>,
 }
 
+/// Where the confidence band around the fitted curves comes from (Off: no band).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum BandFrom { #[default] Off, Fisher, Bootstrap }
+
+/// What a computed band belongs to: the data set, its source, the fit (its theta) and the bootstrap (its size).
+#[derive(Clone, PartialEq)]
+struct BandKey { dataset: usize, from: BandFrom, theta: Vec<u64>, boot: usize }
+
+/// Curves with their bands, or why there is no band.
+type BandResult = Result<Vec<(String, String, Vec<[f64; 4]>)>, String>;
+
 #[derive(Default)]
 pub struct FitWorkspace {
     pub(crate) tab: usize,
@@ -106,6 +117,10 @@ pub struct FitWorkspace {
     setup_warnings: Vec<String>,
     /// The plot under the fit plot: residuals, profiles or bootstrap, and its options.
     pub(crate) lower: crate::lower_plot::LowerState,
+    /// The 95% confidence band around the fitted curves, and where it comes from.
+    pub(crate) band: BandFrom,
+    /// The band last computed, for what: recomputed only when the fit, the data set or the source changes.
+    band_cache: Option<(BandKey, BandResult)>,
 }
 
 /// Why a press of Run could not start a fit.
@@ -637,8 +652,61 @@ impl FitWorkspace {
                     for (i, n) in &sets { ui.selectable_value(&mut self.dataset, *i, n); }
                 });
             }
+            // the confidence band: only around a finished fit, which has its uncertainty
+            if let Some(r) = self.result.as_ref().filter(|_| self.live.is_none()) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.band != BandFrom::Off && r.boot.is_some() {
+                        let label = |b: BandFrom| if b == BandFrom::Bootstrap { "from the bootstrap" } else { "from the Fisher information" };
+                        egui::ComboBox::from_id_salt("calib_band_from").selected_text(label(self.band)).show_ui(ui, |ui| {
+                            for b in [BandFrom::Fisher, BandFrom::Bootstrap] { ui.selectable_value(&mut self.band, b, label(b)); }
+                        });
+                    }
+                    let mut on = self.band != BandFrom::Off;
+                    if ui.add(Checkbox::new(&mut on, "95% band")).on_hover_text(
+                        "Shade where the model curve could lie, given the uncertainty of the estimates (a confidence band).                          It is not where new data would fall: that also needs the measurement noise.").changed() {
+                        self.band = if on { BandFrom::Fisher } else { BandFrom::Off };
+                    }
+                });
+            }
         });
-        let data = plots::dataset_plots(&c, self.dataset, &theta);
+        // the band, computed once per fit, data set and source
+        let bands: Option<BandResult> = match (&self.result, self.band) {
+            (Some(r), BandFrom::Fisher | BandFrom::Bootstrap) if self.live.is_none() => {
+                let from = if self.band == BandFrom::Bootstrap && r.boot.is_some() { BandFrom::Bootstrap } else { BandFrom::Fisher };
+                let key = BandKey { dataset: self.dataset, from, theta: r.summary.theta.iter().map(|v| v.to_bits()).collect(),
+                                    boot: r.boot.as_ref().map_or(0, |b| b.thetas.len()) };
+                if !matches!(&self.band_cache, Some((k, _)) if *k == key) {
+                    let res = match (from, &r.boot, &r.quick) {
+                        (BandFrom::Bootstrap, Some(b), _) => r.compiled.curve_bands(self.dataset, &r.summary.theta, calib_core::Band::Ensemble(&b.thetas)),
+                        (_, _, Ok(q)) => r.compiled.curve_bands(self.dataset, &r.summary.theta, calib_core::Band::Linear(&q.cov)),
+                        (_, _, Err(e)) => Err(format!("No band: the Fisher information is not available ({e}). Run the bootstrap for a band from it.")),
+                    };
+                    self.band_cache = Some((key, res));
+                }
+                self.band_cache.as_ref().map(|c| c.1.clone())
+            }
+            _ => None,
+        };
+        if let (Some(b), Some(r)) = (&bands, &self.result) {
+            match b {
+                Err(e) => { ui.colored_label(ui.visuals().warn_fg_color, e); }
+                Ok(_) if self.band == BandFrom::Fisher || r.boot.is_none() => {
+                    // parameters the data do not fix have no rows in the covariance: say so, rather than draw a band
+                    // narrower than it should be
+                    if let Ok(q) = &r.quick {
+                        let left: Vec<&str> = r.compiled.free.iter().enumerate()
+                            .filter(|(k, f)| f.kind != ParamKind::Noise && !q.keep.contains(k)).map(|(_, f)| f.label.as_str()).collect();
+                        if !left.is_empty() {
+                            ui.colored_label(ui.visuals().warn_fg_color, format!(
+                                "The band leaves out {}: the data do not fix {}. The bootstrap's band includes {}.",
+                                left.join(", "), if left.len() == 1 { "it" } else { "them" }, if left.len() == 1 { "it" } else { "them" }));
+                        }
+                    }
+                }
+                Ok(_) => {}
+            }
+        }
+        let data = plots::dataset_plots(&c, self.dataset, &theta, bands.as_ref().and_then(|b| b.as_ref().ok()).map(|v| v.as_slice()));
         let total = ui.available_height();
         if !self.lower.enlarged {
             match &data {

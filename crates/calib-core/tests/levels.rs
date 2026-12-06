@@ -215,3 +215,46 @@ fn groups_split_runs_and_curves() {
     let ko_conds: Vec<_> = c.def.conditions.iter().filter(|(_, ov)| ov.iter().any(|(t, _)| t == "kon")).collect();
     assert!(!ko_conds.is_empty());
 }
+
+#[test]
+fn confidence_bands_around_the_fitted_curves() {
+    // a dose response read at steady state and a time course, fitted together; bands around both kinds of curve
+    let mut p = demo::example_dose_response().unwrap();
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    tick_suggested(&mut p, &info);
+    let c = compile(&p, &info).expect("compile");
+    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Quick.config(3), || {});
+    let s = finish(&mut job);
+    let q = c.quick(&s.theta).expect("quick");
+    let n = c.free.len();
+    for ds in [0, 1] {
+        let curves = c.curves(ds, &s.theta).unwrap();
+        let t0 = Instant::now();
+        let bands = c.curve_bands(ds, &s.theta, calib_core::Band::Linear(&q.cov)).expect("linear band");
+        println!("data set {ds}: linear band in {:?}", t0.elapsed());
+        assert_eq!(bands.len(), curves.len());
+        for ((_, _, pts), (_, _, cv)) in bands.iter().zip(&curves) {
+            assert_eq!(pts.len(), cv.len());
+            for (b, p) in pts.iter().zip(cv) {
+                assert_eq!(b[0], p[0]);
+                assert!((b[1] - p[1]).abs() < 1e-9, "the band's middle is the curve");
+                assert!(b[2] <= b[1] + 1e-12 && b[1] <= b[3] + 1e-12, "lower <= curve <= upper: {b:?}");
+            }
+            // somewhere the band has width, and it is narrow next to the size of the curve
+            let w = pts.iter().map(|b| b[3] - b[2]).fold(0.0, f64::max);
+            let top = pts.iter().map(|b| b[1].abs()).fold(0.0, f64::max);
+            assert!(w > 0.0 && w < 0.5 * top, "band width {w}, curve up to {top}");
+        }
+        // an ensemble of parameter vectors around the best fit gives a band too (as the bootstrap's would)
+        let members: Vec<f64> = (0..40).flat_map(|m| {
+            let f = 1.0 + 0.02 * ((m % 5) as f64 - 2.0);
+            s.theta.iter().map(move |t| t * f)
+        }).collect();
+        assert_eq!(members.len(), 40 * n);
+        let t0 = Instant::now();
+        let eb = c.curve_bands(ds, &s.theta, calib_core::Band::Ensemble(&members)).expect("ensemble band");
+        println!("data set {ds}: ensemble band (40 members) in {:?}", t0.elapsed());
+        assert_eq!(eb.len(), curves.len());
+        assert!(eb.iter().all(|(_, _, pts)| pts.iter().all(|b| b[2] <= b[3])));
+    }
+}

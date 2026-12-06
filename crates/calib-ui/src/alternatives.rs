@@ -351,8 +351,8 @@ impl AltScreen {
         let mut models = vec![];
         let mut axis = None;
         for d in &self.done {
-            if let Ok((ps, _, x)) = plots::dataset_plots(&d.compiled, self.plot_ds, &d.summary.theta) {
-                if data.is_empty() { data = ps.iter().map(|s| plots::PlotSeries { name: s.name.clone(), data: s.data.clone(), sd: s.sd.clone(), curve: vec![] }).collect(); axis = Some(x); }
+            if let Ok((ps, _, x)) = plots::dataset_plots(&d.compiled, self.plot_ds, &d.summary.theta, None) {
+                if data.is_empty() { data = ps.iter().map(|s| plots::PlotSeries { name: s.name.clone(), data: s.data.clone(), sd: s.sd.clone(), curve: vec![], band: vec![] }).collect(); axis = Some(x); }
                 models.push((d.name.clone(), ps));
             }
         }

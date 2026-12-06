@@ -3,7 +3,7 @@
 //! 20x or more).
 
 use crate::series_color;
-use egui_plot::{HLine, Legend, Line, Plot, Points};
+use egui_plot::{FilledArea, HLine, Legend, Line, Plot, Points};
 
 /// One measured quantity in one run: its data (with optional error bars) and its model curve.
 pub struct PlotSeries {
@@ -11,7 +11,12 @@ pub struct PlotSeries {
     pub data: Vec<[f64; 2]>,
     pub sd: Vec<Option<f64>>,
     pub curve: Vec<[f64; 2]>,
+    /// The 95% confidence band around the curve: [x, lower, upper] (empty: none drawn).
+    pub band: Vec<[f64; 3]>,
 }
+
+/// Model curves with their bands, as `Compiled::curve_bands` gives them: (model quantity, run label, [x, y, lo, hi]).
+pub type Bands = [(String, String, Vec<[f64; 4]>)];
 
 /// The x axis: label and log scale.
 #[derive(Clone)]
@@ -25,7 +30,9 @@ impl XAxis {
 
 /// The plot series of one data set at theta: data with model curves, residuals, and the x axis. Along time,
 /// one series per column and run; along the dose, one per column and group (the doses are the x axis).
-pub fn dataset_plots(c: &calib_core::Compiled, dataset: usize, theta: &[f64]) -> Result<(Vec<PlotSeries>, Vec<(String, Vec<[f64; 2]>)>, XAxis), String> {
+/// `bands`: confidence bands to draw around the curves (from `Compiled::curve_bands` for the same data set and
+/// theta), or None.
+pub fn dataset_plots(c: &calib_core::Compiled, dataset: usize, theta: &[f64], bands: Option<&Bands>) -> Result<(Vec<PlotSeries>, Vec<(String, Vec<[f64; 2]>)>, XAxis), String> {
     let curves = c.curves(dataset, theta)?;
     let res = c.residuals(theta)?;
     let a = c.axis(dataset);
@@ -38,9 +45,11 @@ pub fn dataset_plots(c: &calib_core::Compiled, dataset: usize, theta: &[f64]) ->
             (s.name(), s.run.as_str())
         };
         let curve = curves.iter().find(|(t, r, _)| *t == s.output && r == key).map(|x| x.2.clone()).unwrap_or_default();
+        let band = bands.and_then(|b| b.iter().find(|(t, r, _)| *t == s.output && r == key))
+            .map(|x| x.2.iter().map(|p| [p[0], p[2], p[3]]).collect()).unwrap_or_default();
         match ps.iter().position(|p| p.name == name) {
             Some(k) => { ps[k].data.extend(s.points.iter().copied()); ps[k].sd.extend(s.sd.iter().copied()); rs[k].1.extend(res[si].iter().copied()); }
-            None => { ps.push(PlotSeries { name: name.clone(), data: s.points.clone(), sd: s.sd.clone(), curve }); rs.push((name, res[si].clone())); }
+            None => { ps.push(PlotSeries { name: name.clone(), data: s.points.clone(), sd: s.sd.clone(), curve, band }); rs.push((name, res[si].clone())); }
         }
     }
     Ok((ps, rs, XAxis { label: a.label, log: a.log }))
@@ -50,6 +59,13 @@ pub fn dataset_plots(c: &calib_core::Compiled, dataset: usize, theta: &[f64]) ->
 pub fn fit_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[PlotSeries], x: &XAxis, y_label: &str) {
     let dark = ui.visuals().dark_mode;
     Plot::new(id).height(height).legend(Legend::default()).x_axis_label(x.shown()).y_axis_label(y_label).show(ui, |p| {
+        // the bands first, so the curves and data are drawn over them
+        for (i, s) in series.iter().enumerate().filter(|(_, s)| !s.band.is_empty()) {
+            let b: Vec<[f64; 3]> = s.band.iter().map(|q| [x.x(q[0]), q[1], q[2]]).filter(|q| q.iter().all(|v| v.is_finite())).collect();
+            if b.len() < 2 { continue; }
+            let (xs, lo, hi): (Vec<f64>, Vec<f64>, Vec<f64>) = (b.iter().map(|q| q[0]).collect(), b.iter().map(|q| q[1]).collect(), b.iter().map(|q| q[2]).collect());
+            p.add(FilledArea::new(format!("{} 95% band", s.name), &xs, &lo, &hi).fill_color(series_color(i, dark).gamma_multiply(0.35)).allow_hover(false));
+        }
         for (i, s) in series.iter().enumerate() {
             let c = series_color(i, dark);
             if !s.curve.is_empty() { p.line(Line::new(format!("{} model", s.name), x.map(&s.curve)).color(c).width(2.0)); }

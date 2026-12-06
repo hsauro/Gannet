@@ -24,10 +24,14 @@ fn nice_ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
 const COLORS: [&str; 8] = ["#0072B2", "#D55E00", "#009E73", "#B8860B", "#CC79A7", "#8B4513", "#4B5FC8", "#555555"];
 
 /// A simple SVG plot: points (data) and lines (model) per series, linear axes (x optionally log10).
-fn svg_plot(x_label: &str, log_x: bool, series: &[(String, Vec<[f64; 2]>, Vec<[f64; 2]>)]) -> String {
+/// One series of a fit chart: its name, data points, model curve and (possibly empty) band [x, lower, upper].
+type FitSeries = (String, Vec<[f64; 2]>, Vec<[f64; 2]>, Vec<[f64; 3]>);
+
+fn svg_plot(x_label: &str, log_x: bool, series: &[FitSeries]) -> String {
     let (w, h, l, r, t, b) = (640.0, 300.0, 60.0, 150.0, 15.0, 40.0);
     let tx = |x: f64| if log_x { if x > 0.0 { x.log10() } else { f64::NAN } } else { x };
-    let all: Vec<[f64; 2]> = series.iter().flat_map(|s| s.1.iter().chain(&s.2)).map(|p| [tx(p[0]), p[1]]).filter(|p| p[0].is_finite() && p[1].is_finite()).collect();
+    let band_pts = series.iter().flat_map(|s| s.3.iter().flat_map(|q| [[q[0], q[1]], [q[0], q[2]]]));
+    let all: Vec<[f64; 2]> = series.iter().flat_map(|s| s.1.iter().chain(&s.2).copied()).chain(band_pts).map(|p| [tx(p[0]), p[1]]).filter(|p| p[0].is_finite() && p[1].is_finite()).collect();
     if all.is_empty() { return String::new(); }
     let (mut x0, mut x1) = (all.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min), all.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max));
     let (mut y0, mut y1) = (all.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).min(0.0), all.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max));
@@ -43,7 +47,15 @@ fn svg_plot(x_label: &str, log_x: bool, series: &[(String, Vec<[f64; 2]>, Vec<[f
     for xv in nice_ticks(x0, x1, 5) { o += &format!("<text x='{:.1}' y='{}' text-anchor='middle'>{}</text>", px(xv), h - b + 14.0, num(xv)); }
     for yv in nice_ticks(y0, y1, 5) { o += &format!("<text x='{}' y='{:.1}' text-anchor='end'>{}</text>", l - 4.0, py(yv) + 4.0, num(yv)); }
     o += &format!("<text x='{}' y='{}' text-anchor='middle'>{}</text>", l + (w - l - r) / 2.0, h - 6.0, esc(&if log_x { format!("{x_label} (log10)") } else { x_label.to_string() }));
-    for (i, (name, data, curve)) in series.iter().enumerate() {
+    // the bands first, under the curves and points
+    for (i, (_, _, _, band)) in series.iter().enumerate() {
+        let b: Vec<[f64; 3]> = band.iter().map(|q| [tx(q[0]), q[1], q[2]]).filter(|q| q.iter().all(|v| v.is_finite())).collect();
+        if b.len() < 2 { continue; }
+        let pts: Vec<String> = b.iter().map(|q| (q[0], q[1])).chain(b.iter().rev().map(|q| (q[0], q[2])))
+            .map(|(x, y)| format!("{:.1},{:.1}", px(x), py(y))).collect();
+        o += &format!("<polygon fill='{}' fill-opacity='0.22' stroke='none' points='{}'/>", COLORS[i % COLORS.len()], pts.join(" "));
+    }
+    for (i, (name, data, curve, _)) in series.iter().enumerate() {
         let c = COLORS[i % COLORS.len()];
         let pts: Vec<String> = curve.iter().map(|p| [tx(p[0]), p[1]]).filter(|p| p[0].is_finite() && p[1].is_finite()).map(|p| format!("{:.1},{:.1}", px(p[0]), py(p[1]))).collect();
         if !pts.is_empty() { o += &format!("<polyline fill='none' stroke='{c}' stroke-width='2' points='{}'/>", pts.join(" ")); }
@@ -259,8 +271,10 @@ const STYLE: &str = "<style>body{font-family:sans-serif;max-width:960px;margin:2
 
 /// The report of the fit `s` of compiled problem `c` (with the quick and, if run, the profile uncertainty).
 /// `threads` is the number of worker threads the fit used, if known.
+/// `band_from_boot`: draw a 95% confidence band around the fitted curves, from the bootstrap (true) or the Fisher
+/// information (false); None draws no band.
 pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quick>, profiles: Option<&ProfileResult>, boot: Option<&BootResult>,
-            effort: &str, seed: u64, threads: Option<usize>) -> String {
+            effort: &str, seed: u64, threads: Option<usize>, band_from_boot: Option<bool>) -> String {
     let mut o = format!("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Calibration report</title>{STYLE}</head><body>");
     o += &format!("<h1>Calibration report</h1><p>{}</p>", crate::project::now_utc());
     let n = c.def.measurements.len();
@@ -331,14 +345,34 @@ pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quic
     if let Some(p) = profiles { o += &profile_section(c, s, p); }
     if let Some(b) = boot { o += &bootstrap_section(c, s, b); }
     o += "<h2>Data and model</h2>";
+    // the band, if asked for and its source is there
+    let band = match (band_from_boot, boot, quick) {
+        (Some(true), Some(b), _) => Some((crate::Band::Ensemble(&b.thetas), "the bootstrap")),
+        (Some(_), _, Some(q)) => Some((crate::Band::Linear(&q.cov), "the Fisher information")),
+        _ => None,
+    };
+    if let Some((_, from)) = &band {
+        o += &format!("<p class='note'>Shaded: the 95% confidence band of each model curve, from {from}: where the curve could lie given \
+                       the uncertainty of the estimates (not where new measurements would fall).</p>");
+    }
     for (i, d) in project.enabled() {
         let curves = c.curves(i, &s.theta).unwrap_or_default();
+        let bands = band.as_ref().and_then(|(b, _)| c.curve_bands(i, &s.theta, match b {
+            crate::Band::Linear(cov) => crate::Band::Linear(cov), crate::Band::Ensemble(t) => crate::Band::Ensemble(t) }).ok()).unwrap_or_default();
         let a = c.axis(i);
-        let series: Vec<(String, Vec<[f64; 2]>, Vec<[f64; 2]>)> = c.series.iter().filter(|x| x.dataset == i).map(|x| {
-            let key = if a.label != "time" { x.group.as_str() } else { x.run.as_str() };
+        // along time, a series per column and run; along the dose, one per column and group, its doses merged
+        // (as the Fit plot draws them), so one curve and band serve all the doses
+        let dose = a.label != "time";
+        let mut series: Vec<FitSeries> = vec![];
+        for x in c.series.iter().filter(|x| x.dataset == i) {
+            let (name, key) = if dose {
+                (if x.group.is_empty() { x.column.clone() } else { format!("{} ({})", x.column, x.group) }, x.group.as_str())
+            } else { (x.name(), x.run.as_str()) };
+            if let Some(s) = series.iter_mut().find(|s| s.0 == name) { s.1.extend(x.points.iter().copied()); continue; }
             let curve = curves.iter().find(|(o, r, _)| *o == x.output && r == key).map(|y| y.2.clone()).unwrap_or_default();
-            (x.name(), x.points.clone(), curve)
-        }).collect();
+            let band = bands.iter().find(|(o, r, _)| *o == x.output && r == key).map(|y| y.2.iter().map(|p| [p[0], p[2], p[3]]).collect()).unwrap_or_default();
+            series.push((name, x.points.clone(), curve, band));
+        }
         o += &format!("<h3>{}</h3>{}", esc(&d.name), svg_plot(&a.label, a.log, &series));
     }
     o += &format!("<h2>Model</h2><pre>{}</pre></body></html>", esc(&project.model));

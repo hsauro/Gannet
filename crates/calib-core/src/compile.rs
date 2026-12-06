@@ -750,6 +750,29 @@ impl Compiled {
         }).collect())
     }
 
+    /// The model curves of data set `dataset` at theta with a 95% confidence band: (model quantity, run label,
+    /// points [x, y, lower, upper]). The band says where the curve could lie given the uncertainty of the estimates,
+    /// not where new data would fall: linearised from a covariance of the free parameters, or the percentiles of
+    /// the curves over an ensemble of fits (the bootstrap's). Parameters with zero rows in the covariance (those the
+    /// data do not fix) add nothing to a linearised band.
+    pub fn curve_bands(&self, dataset: usize, theta: &[f64], band: crate::Band) -> Result<Vec<(String, String, Vec<[f64; 4]>)>, String> {
+        let Some(c) = self.curves.iter().find(|c| c.dataset == dataset) else { return Ok(vec![]) };
+        let b: Vec<[f64; 3]> = match band {
+            crate::Band::Linear(cov) => c.pred.linear(theta, cov, 0.95)?.iter().map(|x| [x[0], x[2], x[3]]).collect(),
+            crate::Band::Ensemble(thetas) => {
+                let v = c.pred.values(theta)?;
+                let (e, _) = c.pred.ensemble(thetas, 0.95)?;
+                v.iter().zip(&e).map(|(v, e)| [*v, e[1], e[2]]).collect()
+            }
+        };
+        let mut at = 0;
+        Ok(c.items.iter().map(|it| {
+            let pts = it.xs.iter().zip(&b[at..at + it.xs.len()]).map(|(&x, y)| [x, y[0], y[1], y[2]]).collect();
+            at += it.xs.len();
+            (it.target.clone(), it.run.clone(), pts)
+        }).collect())
+    }
+
     /// Residuals (data minus model) at theta, one list of (x, residual) per series.
     pub fn residuals(&self, theta: &[f64]) -> Result<Vec<Vec<[f64; 2]>>, String> {
         let (y, _) = self.problem.predict(theta)?;
