@@ -137,7 +137,7 @@ impl Setup {
         ui.strong("Quick simulation");
         ui.horizontal(|ui| {
             ui.label("End time");
-            ui.add(egui::DragValue::new(&mut self.sim_end).speed(0.5).range(1e-6..=1e9));
+            ui.add(egui::DragValue::new(&mut self.sim_end).speed(0.5).range(1e-6..=1e9).custom_formatter(|v, _| crate::num(v)));
             if ui.add(Button::new("Simulate").size(ButtonSize::Small)).clicked() || self.sim.is_none() {
                 self.sim = Some(info.simulate(self.sim_end, 300).map(|(t, cols)| {
                     cols.into_iter().map(|(id, v)| (id, t.iter().zip(v).map(|(&x, y)| [x, y]).collect())).collect()
@@ -294,7 +294,6 @@ impl Setup {
         let several = project.datasets.len() >= 2;
         if several { changed |= self.dataset_list(ui, project, "calib_connect_list", shares); }
         let names: Vec<String> = project.datasets.iter().map(|d| d.name.clone()).collect();
-        let summary = calib_core::condition_summaries(project)[self.sel].clone();
         let sel = self.sel;
         egui::Panel::right("calib_connect_preview").resizable(true).default_size(ui.available_width() * 0.45).show(ui, |ui| {
             ui.strong("The model at the initial guesses, over the data");
@@ -321,7 +320,7 @@ impl Setup {
                 ui.add_space(6.0);
                 // B. what was different from the model: with one data set too, since an experiment is often run at a
                 // setting the model does not have (the ligand at 10 where the model has 0)
-                changed |= self.conditions_line(ui, d, sel, &summary, &settable, &shares);
+                changed |= self.conditions_line(ui, d, sel, &settable, &shares);
                 changed |= inputs_and_groups(ui, d, sel, &settable, &shares);
                 // C. how runs start and when values are read
                 if d.needs_start_line() || d.time_column().is_none() || d.start == StartChoice::AtRestOther { changed |= start_readout_line(ui, d, sel, &settable, &shares); }
@@ -346,12 +345,15 @@ impl Setup {
         changed
     }
 
-    fn conditions_line(&mut self, ui: &mut egui::Ui, d: &mut Dataset, sel: usize, summary: &str, settable: &[(String, String, f64)], shares: &[(String, String)]) -> bool {
+    fn conditions_line(&mut self, ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &[(String, String, f64)], shares: &[(String, String)]) -> bool {
         let mut changed = false;
         let open = self.cond_open.contains(&sel) || !d.conditions.is_empty();
         ui.horizontal(|ui| {
             ui.label("Conditions:");
-            ui.label(if d.conditions.is_empty() { "same as the model" } else { summary });
+            // only what was set for the whole data set: inputs and groups have lines of their own below
+            let set: Vec<String> = d.conditions.iter().filter(|c| !c.target.is_empty())
+                .map(|c| if c.unknown { format!("{} unknown", c.target) } else { format!("{} {}", c.target, crate::num(c.value)) }).collect();
+            ui.label(if set.is_empty() { "same as the model".to_string() } else { set.join(", ") });
             if !open && ui.add(Button::new("Change...").size(ButtonSize::Small).outline()).on_hover_text("Was anything different in this run?").clicked() {
                 // open with the first row ready to fill in
                 self.cond_open.push(sel);
@@ -400,7 +402,7 @@ fn cond_rows(ui: &mut egui::Ui, salt: (&str, usize, String), conds: &mut Vec<Con
 fn value_unknown_share(ui: &mut egui::Ui, salt: (&str, usize, String, usize), c: &mut CondSetting, shares: &[(String, String)]) -> bool {
     let mut changed = false;
     let speed = (c.value.abs() * 0.01).max(1e-3);
-    changed |= ui.add_enabled(!c.unknown, egui::DragValue::new(&mut c.value).speed(speed)).changed();
+    changed |= ui.add_enabled(!c.unknown, egui::DragValue::new(&mut c.value).speed(speed).update_while_editing(false).custom_formatter(|v, _| crate::num(v))).changed();
     changed |= ui.add(Checkbox::new(&mut c.unknown, "unknown - estimate it")).changed();
     if !c.unknown && !c.shared.is_empty() { c.shared.clear(); changed = true; }
     if c.unknown && !c.target.is_empty() {
@@ -425,7 +427,7 @@ fn change_rows(ui: &mut egui::Ui, sel: usize, changes: &mut Vec<TimedChange>, se
     for (k, ch) in changes.iter_mut().enumerate() {
         ui.horizontal_wrapped(|ui| {
             ui.label("at time");
-            changed |= ui.add(egui::DragValue::new(&mut ch.time).speed(0.1).update_while_editing(false)).on_hover_text("When the change happens, in the model's time units").changed();
+            changed |= ui.add(egui::DragValue::new(&mut ch.time).speed(0.1).update_while_editing(false).custom_formatter(|v, _| crate::num(v))).on_hover_text("When the change happens, in the model's time units").changed();
             let c = &mut ch.set;
             let shown = settable.iter().find(|s| s.0 == c.target).map_or_else(|| if c.target.is_empty() { "(choose)".into() } else { c.target.clone() }, |s| s.1.clone());
             egui::ComboBox::from_id_salt(("calib_change", sel, k)).selected_text(shown).width(150.0).show_ui(ui, |ui| {
@@ -462,7 +464,7 @@ fn inputs_and_groups(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: &
                 for (id, label, _) in settable { changed |= ui.selectable_value(&mut c.sets, id.clone(), label).changed(); }
             });
             ui.label("times");
-            changed |= ui.add(egui::DragValue::new(&mut c.factor).speed(0.01).range(1e-12..=1e12)).on_hover_text("Unit conversion from the lab's units to the model's").changed();
+            changed |= ui.add(egui::DragValue::new(&mut c.factor).speed(0.01).range(1e-12..=1e12).custom_formatter(|v, _| crate::num(v))).on_hover_text("Unit conversion from the lab's units to the model's").changed();
         });
     }
     let groups = d.group_values();
@@ -501,7 +503,7 @@ fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: 
                     if !matches!(d.start, StartChoice::StartAt(_)) { d.start = StartChoice::StartAt(0.0); changed = true; }
                 }
             });
-            if let StartChoice::StartAt(t) = &mut d.start { ui.label("t0 ="); changed |= ui.add(egui::DragValue::new(t).speed(0.1)).changed(); }
+            if let StartChoice::StartAt(t) = &mut d.start { ui.label("t0 ="); changed |= ui.add(egui::DragValue::new(t).speed(0.1).custom_formatter(|v, _| crate::num(v))).changed(); }
             ui.label(".");
             ui.label("Values are read");
             let has_time = d.time_column().is_some();
@@ -512,7 +514,7 @@ fn start_readout_line(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, settable: 
                 }
                 changed |= ui.selectable_value(&mut d.readout, ReadOut::SteadyState, ReadOut::SteadyState.label()).changed();
             });
-            if let ReadOut::FixedTime(t) = &mut d.readout { ui.label("T ="); changed |= ui.add(egui::DragValue::new(t).speed(0.1).range(0.0..=1e12)).changed(); }
+            if let ReadOut::FixedTime(t) = &mut d.readout { ui.label("T ="); changed |= ui.add(egui::DragValue::new(t).speed(0.1).range(0.0..=1e12).custom_formatter(|v, _| crate::num(v))).changed(); }
             ui.label(".");
         });
         // the run-up's own conditions: what differs from the model while the system comes to rest
@@ -658,7 +660,7 @@ fn measured_lines(ui: &mut egui::Ui, d: &mut Dataset, sel: usize, species: &[Str
     if relative {
         ui.horizontal(|ui| {
             ui.label("Weight multiplier for this data set's relative errors");
-            changed |= ui.add(egui::DragValue::new(&mut d.weight).speed(0.05).range(1e-6..=1e6)).changed();
+            changed |= ui.add(egui::DragValue::new(&mut d.weight).speed(0.05).range(1e-6..=1e6).custom_formatter(|v, _| crate::num(v))).changed();
         });
     }
     if !any { ui.label("This data set has no Measured column. Set the roles in step 2."); }

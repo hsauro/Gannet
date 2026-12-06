@@ -121,7 +121,7 @@ pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> 
         }
         for g in &d.group_settings { if groups.contains(&g.value) { conds.extend(&g.conditions); } }
         for c in conds {
-            if c.target.is_empty() { out.push(issue(Step::Connect, Level::Error, format!("{n}: a condition does not say which model quantity was different."))); }
+            if c.target.is_empty() { out.push(issue(Step::Connect, Level::Warning, format!("{n}: a condition row has no quantity chosen yet; it is left out until one is."))); }
             else if have_model && !settable.contains(&c.target) { out.push(issue(Step::Connect, Level::Error, format!("{n}: condition on {}, which is not in the model.", c.target))); }
             else if !c.unknown && estimated(&c.target) {
                 out.push(issue(Step::Connect, Level::Warning, format!("{n}: the conditions set {}, which is also being estimated; the condition wins in this data set.", c.target)));
@@ -227,8 +227,9 @@ fn cond_value(c: &CondSetting, dataset: &str, group: Option<&str>) -> Value {
 /// The fixed and group conditions of a run (before its inputs).
 fn base_conditions(d: &Dataset, group: Option<&str>) -> Vec<(String, Value)> {
     let mut v = vec![];
-    for c in &d.conditions { put(&mut v, &c.target, cond_value(c, &d.name, None)); }
-    if let Some(g) = group { for c in d.group_conditions(g) { put(&mut v, &c.target, cond_value(c, &d.name, Some(g))); } }
+    // a row still being filled in (no quantity chosen yet) is left out, so the preview keeps drawing meanwhile
+    for c in d.conditions.iter().filter(|c| !c.target.is_empty()) { put(&mut v, &c.target, cond_value(c, &d.name, None)); }
+    if let Some(g) = group { for c in d.group_conditions(g).iter().filter(|c| !c.target.is_empty()) { put(&mut v, &c.target, cond_value(c, &d.name, Some(g))); } }
     v
 }
 
@@ -508,7 +509,8 @@ fn compile_for(project: &Project, info: &ModelInfo, purpose: Purpose) -> Result<
             let obs = obs.clone();
             if !obs_ids.contains(&obs) {
                 let (sig, rel, lap) = (format!("sigma_{t}{lg}{own}"), format!("sigmarel_{t}{own}"), format!("laplace_{t}{lg}{own}"));
-                let what = if c.log_data { format!("{} ({})", c.name, c.log_unit()) } else if c.measure == Measure::Expression { c.name.clone() } else { t.clone() };
+                // a scaled column or an expression is in the column's own units: its error is named after the column
+                let what = if c.log_data { format!("{} ({})", c.name, c.log_unit()) } else if c.measure != Measure::Is { c.name.clone() } else { t.clone() };
                 let what = if c.own_error { format!("{what} in {}", d.name) } else { what };
                 let (lo, hi, nom) = if c.log_data { (1e-4, 10.0, 0.1) } else { (m * 1e-4, m * 10.0, m * 0.05) };
                 let noise_formula = match choice {

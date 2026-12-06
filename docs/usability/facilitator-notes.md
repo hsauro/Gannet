@@ -73,11 +73,13 @@ Found and fixed:
 11. The model stuck at 0 under clearly non-zero data is now flagged ("Was something different in this experiment?").
 12. The data preview splits groups by colour and draws doses on a log axis, as the fit plot does.
 
-Still open (minor):
+The six minor items left after the walkthrough were fixed next:
 
-- Condition values show three decimals (0.000) while typing.
-- After a fit, the Results tab and the grid share the height; the statistics cards can need a scroll.
-- "Conditions: L 10, groups by blot" mixes the condition with the grouping.
-- The error of a scaled column is named after the model quantity ("error of Rp") not the column ("band").
-- The preview disappears while a condition row is incomplete (it is red until a quantity is chosen).
-- No save prompt on closing with unsaved changes.
+13. Closing the window, New, Open, an example or Import PEtab with unsaved changes asks "Save changes?" (Save,
+    Don't save, Cancel).
+14. Number boxes in Setup show plain numbers (0, 10, 0.5), and a condition value is taken when typing ends.
+15. "Save report..." sits beside the statistics cards, the results get a little more of the height after a fit, and
+    Suggest's note moved from over the grid to the top of the Results tab, so the grid keeps its rows.
+16. The Conditions line lists only the conditions (the grouping has its own line).
+17. The error of a scaled column or an expression is named after the column ("error of band").
+18. An unfinished condition row is an amber note and is left out, so the preview keeps drawing meanwhile.

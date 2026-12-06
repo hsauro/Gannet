@@ -24,13 +24,24 @@ struct App {
     theme: usize,
     message: Option<String>,
     title: String,
+    /// An action that would lose unsaved changes, waiting for the user's answer to "Save changes?".
+    confirm: Option<Pending>,
+    /// The user agreed to close without saving (or saved): let the window close.
+    closing: bool,
 }
+
+/// What waits behind the "Save changes?" question.
+#[derive(Clone, PartialEq)]
+enum Pending { Close, Command(String) }
 
 impl Default for App {
     fn default() -> Self {
-        App { calib: calib_ui::Calibration::default(), path: None, theme: 0, message: None, title: String::new() }
+        App { calib: calib_ui::Calibration::default(), path: None, theme: 0, message: None, title: String::new(), confirm: None, closing: false }
     }
 }
+
+/// Commands that replace the project, and so would lose unsaved changes.
+const REPLACES: [&str; 5] = ["new", "open", "ex0", "ex1", "import"];
 
 /// The built-in elegance styles: two dark, two light.
 const THEMES: [(&str, fn() -> Theme); 4] = [("Slate", Theme::slate), ("Charcoal", Theme::charcoal), ("Frost", Theme::frost), ("Paper", Theme::paper)];
@@ -93,6 +104,12 @@ impl App {
         v
     }
 
+    /// A command from the menu or the palette: asks first when it would lose unsaved changes.
+    fn request(&mut self, id: &str) {
+        if REPLACES.contains(&id) && self.calib.is_dirty() { self.confirm = Some(Pending::Command(id.to_string())); }
+        else { self.command(id); }
+    }
+
     fn command(&mut self, id: &str) {
         match id {
             "new" => { self.calib.set_project(Project::new()); self.path = None; }
@@ -111,16 +128,16 @@ impl App {
     fn menu(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.menu_button("File", |ui| {
-                if ui.button("New").clicked() { ui.close(); self.command("new"); }
-                if ui.button("Open...").clicked() { ui.close(); self.command("open"); }
-                if ui.button("Open example: time course").clicked() { ui.close(); self.command("ex0"); }
-                if ui.button("Open example: dose response").clicked() { ui.close(); self.command("ex1"); }
+                if ui.button("New").clicked() { ui.close(); self.request("new"); }
+                if ui.button("Open...").clicked() { ui.close(); self.request("open"); }
+                if ui.button("Open example: time course").clicked() { ui.close(); self.request("ex0"); }
+                if ui.button("Open example: dose response").clicked() { ui.close(); self.request("ex1"); }
                 ui.separator();
-                if ui.button("Save").clicked() { ui.close(); self.command("save"); }
-                if ui.button("Save as...").clicked() { ui.close(); self.command("saveas"); }
+                if ui.button("Save").clicked() { ui.close(); self.request("save"); }
+                if ui.button("Save as...").clicked() { ui.close(); self.request("saveas"); }
                 ui.separator();
-                if ui.button("Import PEtab...").clicked() { ui.close(); self.command("import"); }
-                if ui.button("Export PEtab...").clicked() { ui.close(); self.command("export"); }
+                if ui.button("Import PEtab...").clicked() { ui.close(); self.request("import"); }
+                if ui.button("Export PEtab...").clicked() { ui.close(); self.request("export"); }
             });
             if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -131,6 +148,41 @@ impl App {
                 });
             });
         });
+    }
+
+    /// The "Save changes?" dialog, while an action waits on it.
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(what) = self.confirm.clone() else { return };
+        let name = self.path.as_ref().and_then(|p| p.file_name()).map_or("This project".to_string(), |n| n.to_string_lossy().to_string());
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("app_save_changes")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Save changes?");
+            ui.add_space(6.0);
+            let doing = match &what { Pending::Close => "closing", Pending::Command(id) if id == "new" => "starting a new project", _ => "opening another project" };
+            ui.label(format!("{name} has changes that are not saved. Save them before {doing}?"));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(elegance::Button::new("Save").accent(elegance::Accent::Blue)).clicked() { answer = Some(1); }
+                if ui.add(elegance::Button::new("Don't save").outline()).clicked() { answer = Some(2); }
+                if ui.add(elegance::Button::new("Cancel").outline()).clicked() { answer = Some(0); }
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) { answer = Some(0); }
+        });
+        let go = match answer {
+            None => return,
+            Some(0) => false,
+            // saving can be cancelled in the file dialog: then nothing else happens
+            Some(1) => { self.save(false); !self.calib.is_dirty() }
+            _ => true,
+        };
+        self.confirm = None;
+        if go {
+            match what {
+                Pending::Close => { self.closing = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                Pending::Command(id) => self.command(&id),
+            }
+        }
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -158,8 +210,14 @@ impl eframe::App for App {
         ui.reset_style();
         egui::Panel::top("app_menu").frame(egui::Frame::NONE.fill(pal.card).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.menu(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8))).show(ui, |ui| {
-            if let Some(id) = self.calib.show(ui, &mut editor, &Self::commands()) { self.command(&id); }
+            if let Some(id) = self.calib.show(ui, &mut editor, &Self::commands()) { self.request(&id); }
         });
+        // closing the window with unsaved changes asks first
+        if ui.ctx().input(|i| i.viewport().close_requested()) && !self.closing && self.calib.is_dirty() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Pending::Close);
+        }
+        self.confirm_dialog(ui.ctx());
         self.update_title(ui.ctx());
     }
 }

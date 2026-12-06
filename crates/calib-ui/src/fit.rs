@@ -224,7 +224,7 @@ impl FitWorkspace {
         egui::Panel::left("calib_left").resizable(true).default_size(780.0).min_size(460.0).show(ui, |ui| {
             // before the first fit the Results tab holds two lines, so the grid takes most of the height; after it,
             // the results need the room (each state keeps its own size when the user drags the divider)
-            let (id, size) = if self.result.is_none() { ("calib_params_fresh", ui.available_height() * 0.72) } else { ("calib_params", 460.0) };
+            let (id, size) = if self.result.is_none() { ("calib_params_fresh", ui.available_height() * 0.72) } else { ("calib_params", (ui.available_height() * 0.45).max(330.0)) };
             egui::Panel::bottom(id).resizable(true).default_size(size).min_size(330.0).show(ui, |ui| {
                 changed |= self.parameters(ui, project, info, compiled.clone(), rev, issues);
             });
@@ -258,6 +258,8 @@ impl FitWorkspace {
             ui.add_space(6.0);
         }
         if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); ui.add_space(6.0); }
+        // what Suggest did, here rather than over the grid, which needs the height for its rows
+        if let Some(n) = &self.note { ui.label(egui::RichText::new(format!("Suggest: {n}")).weak()); ui.add_space(6.0); }
         if self.running() { ui.label("Fitting. The plot shows the best fit found so far."); return; }
         let Some(r) = &self.result else {
             ui.label("Tick the parameters to estimate (or press Suggest), then press Run.");
@@ -340,6 +342,11 @@ impl FitWorkspace {
             stat_chip(ui, "AIC", aic, "Akaike information criterion: -2 log L plus 2 per estimated parameter. For comparing models fitted to the same data; lower is better.");
             stat_chip(ui, "AICc", aicc, "AIC corrected for small data sets. Prefer it to AIC when there are fewer than about 40 measurements per parameter.");
             stat_chip(ui, "BIC", bic, "Bayesian information criterion: penalises parameters more than AIC as the data grow. Lower is better.");
+            // on the same row as the cards, so both stay in view without scrolling
+            ui.add_space(8.0);
+            if ui.add(Button::new("Save report...").size(ButtonSize::Small).outline()).on_hover_text("A one-page HTML report of this fit").clicked() {
+                self.pending = Some(FitAction::Report);
+            }
         });
         // the header counts the parameters ticked; the errors the program estimates are counted apart, so the two agree
         let errs = r.compiled.free.iter().filter(|f| f.kind == ParamKind::Noise).count();
@@ -348,9 +355,6 @@ impl FitWorkspace {
         ui.weak(format!("{n} measurements, {what}, {:.1} s. More on the Statistics and Estimates tabs.", s.elapsed.as_secs_f64()));
         ui.add_space(6.0);
         self.correlation(ui);
-        if ui.add(Button::new("Save report...").size(ButtonSize::Small).outline()).on_hover_text("A one-page HTML report of this fit").clicked() {
-            self.save_report(project);
-        }
     }
 
     fn parameters(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, compiled: Option<Result<Arc<Compiled>, String>>,
@@ -385,7 +389,6 @@ impl FitWorkspace {
             ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter").desired_width(110.0));
             ui.add(Checkbox::new(&mut self.ticked_first, "Ticked first"));
         });
-        if let Some(n) = &self.note { ui.weak(n); }
         ui.add_space(2.0);
         egui::Panel::bottom("calib_run_row").show(ui, |ui| { changed |= self.run_row(ui, project, compiled, rev, issues); });
         egui::CentralPanel::default().show(ui, |ui| { changed |= self.param_grid(ui, project, running); });
@@ -394,7 +397,7 @@ impl FitWorkspace {
 
     pub(crate) fn suggest(&mut self, project: &mut Project, info: &ModelInfo) -> bool {
         match calib_core::suggest_pick(project, info) {
-            Err(e) => { self.note = Some(format!("Suggest failed: {e}")); false }
+            Err(e) => { self.note = Some(format!("it failed: {e}")); false }
             Ok(s) => {
                 let shown = |project: &Project, id: &str| project.param(id).map_or(id.to_string(), |p| p.shown().to_string());
                 let mut yes = vec![];
