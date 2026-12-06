@@ -172,3 +172,38 @@ fn search_over_switches_finds_the_supported_model() {
     let too_many = SearchSetup { switches: vec![Edit::Fix { id: "k1".into(), value: 1.0 }; 9], method: SearchMethod::All };
     assert!(Search::new(too_many).is_err());
 }
+
+#[test]
+fn bootstrap_of_the_model_choice() {
+    let (mut p, info) = main_project();
+    let mut fixed = Alternative::variant("k2 known");
+    fixed.edits.push(Edit::Fix { id: "k2".into(), value: 0.25 });
+    let mut no_loss = Alternative::variant("no degradation");
+    no_loss.edits.push(Edit::Remove { reaction: "J2".into() });
+    p.alternatives = vec![fixed, no_loss];
+    let projects: Vec<(String, Project, ModelInfo)> = std::iter::once(("main".to_string(), p.clone(), info.clone()))
+        .chain(p.alternatives.iter().map(|a| { let ap = alt_project(&p, &info, a).unwrap(); (a.name.clone(), ap.project, ap.info) })).collect();
+    let mut models = vec![];
+    for (name, pp, ii) in &projects {
+        let c = compile(pp, ii).unwrap();
+        let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough.config(3), || {});
+        let s = loop {
+            if let Some(s) = job.poll().into_iter().find_map(|e| if let FitEvent::Finished(s) = e { Some(s) } else { None }) { break s; }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        models.push((name.clone(), std::sync::Arc::new(c), s.theta));
+    }
+    let b = calib_core::bootstrap_choice(&models, 60, 11, 0, &|_, _, _| false).unwrap();
+    println!("{:?} of {}: {}", b.wins, b.used, b.summary());
+    assert_eq!(b.used + b.failed, 60);
+    assert!(b.used >= 55, "nearly every replicate refits: {b:?}");
+    assert_eq!(b.wins[2], 0, "the model without degradation never wins");
+    assert!(b.share(1) > 0.5, "k2 known wins most resamples: {b:?}");
+    // models fitted to different data are refused
+    let mut odd = models.clone();
+    let renamed = alt_project(&p, &info, &Alternative::own_model("renamed", &demo::MODEL.replace("S2", "P"))).unwrap();
+    let c = compile(&renamed.project, &renamed.info).unwrap();
+    let t = c.start_theta();
+    odd.push(("renamed".into(), std::sync::Arc::new(c), t));
+    assert!(calib_core::bootstrap_choice(&odd, 5, 1, 0, &|_, _, _| false).is_err());
+}

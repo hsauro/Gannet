@@ -43,6 +43,12 @@ pub struct AltScreen {
     /// The bootstrap of every fitted model (in the order of `done`), running or finished.
     boot_task: Option<calib_core::Task<Vec<Vec<f64>>>>,
     boots: Option<Result<Vec<Vec<f64>>, String>>,
+    /// The bootstrap of the model choice (how often each model wins on resampled data), running or finished.
+    choice_task: Option<calib_core::Task<calib_core::ChoiceBoot>>,
+    choice: Option<Result<calib_core::ChoiceBoot, String>>,
+    choice_n: usize,
+    /// Weight the ensemble by the bootstrap wins instead of the Akaike weights.
+    weights_from_choice: bool,
     /// The ensemble prediction and its summary in words.
     pred: Option<Result<(Vec<EnsembleCurve>, String), String>>,
     /// The centre shows the search over switches instead of a model.
@@ -64,6 +70,12 @@ impl AltScreen {
     pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, main: Option<Result<Arc<Compiled>, String>>, rev: u64) -> bool {
         if self.starts == 0 { self.starts = 5; }
         self.poll(ui.ctx());
+        if let Some(t) = &mut self.choice_task {
+            match t.take() {
+                Some(r) => { self.choice = Some(r); self.choice_task = None; self.pred = None; }
+                None => ui.ctx().request_repaint_after(Duration::from_millis(150)),
+            }
+        }
         if let Some(t) = &mut self.boot_task {
             match t.take() {
                 Some(r) => { self.boots = Some(r); self.boot_task = None; self.pred = None; }
@@ -229,7 +241,8 @@ impl AltScreen {
         ui.label(egui::RichText::new(&cmp.verdict).strong());
         for w in &cmp.warnings { ui.colored_label(ui.visuals().warn_fg_color, w); }
         ui.add_space(6.0);
-        egui::Grid::new("calib_alt_table").striped(true).num_columns(7).spacing([16.0, 6.0]).show(ui, |ui| {
+        let choice = match &self.choice { Some(Ok(c)) => Some(c), _ => None };
+        egui::Grid::new("calib_alt_table").striped(true).num_columns(8).spacing([16.0, 6.0]).show(ui, |ui| {
             ui.strong("Model");
             ui.strong("Estimated").on_hover_text("Estimated values: parameters and error levels");
             ui.strong("-log L");
@@ -237,6 +250,7 @@ impl AltScreen {
             ui.strong("Delta").on_hover_text("AICc above the best model's: under 2 no real difference, over 10 decisive");
             ui.strong("Weight").on_hover_text("Akaike weight: the support for each model among those compared");
             ui.strong("Not determined").on_hover_text("Parameters the data do not determine");
+            if choice.is_some() { ui.strong("Bootstrap wins").on_hover_text("How often the model had the lowest AICc when the data were resampled"); }
             ui.end_row();
             for r in &cmp.rows {
                 ui.label(&r.name);
@@ -246,11 +260,45 @@ impl AltScreen {
                 ui.label(format!("{:.1}", r.delta));
                 ui.label(format!("{:.0}%", 100.0 * r.weight));
                 ui.label(r.not_determined.to_string());
+                if let Some(c) = choice {
+                    let i = c.names.iter().position(|n| n == &r.name);
+                    ui.label(i.map_or("-".to_string(), |i| format!("{:.0}%", 100.0 * c.share(i))));
+                }
                 ui.end_row();
             }
         });
         ui.add_space(8.0);
-        let weights: Vec<(String, f64)> = cmp.rows.iter().map(|r| (r.name.clone(), r.weight)).collect();
+        let aicc_weights: Vec<(String, f64)> = cmp.rows.iter().map(|r| (r.name.clone(), r.weight)).collect();
+        // how stable is the choice: refit every model to resampled data and count the winners
+        if self.choice_n == 0 { self.choice_n = 200; }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if let Some(t) = &self.choice_task {
+                let d = t.progress.starts_done.load(std::sync::atomic::Ordering::Relaxed);
+                ui.weak(format!("Bootstrap of the choice: resample {d} of {}.", self.choice_n));
+                if ui.add(Button::new("Stop").size(ButtonSize::Small).outline()).clicked() { t.cancel(); }
+            } else if self.done.len() >= 2 {
+                ui.label("How stable is the choice?");
+                ui.add(egui::DragValue::new(&mut self.choice_n).range(20..=5000).suffix(" resamples"));
+                let label = if matches!(self.choice, Some(Ok(_))) { "Bootstrap the choice again" } else { "Bootstrap the choice" };
+                if ui.add(Button::new(label).size(ButtonSize::Small).outline())
+                    .on_hover_text("Resample the data points (with replacement), refit every model to the same resample from its best fit, and count which model has the lowest AICc each time").clicked() {
+                    let models: Vec<(String, Arc<Compiled>, Vec<f64>)> = self.done.iter().map(|d| (d.name.clone(), d.compiled.clone(), d.summary.theta.clone())).collect();
+                    let (n, seed, threads, wake) = (self.choice_n, self.seed, self.settings.threads, ui.ctx().clone());
+                    self.choice_task = Some(calib_core::Task::spawn(move |cb| calib_core::bootstrap_choice(&models, n, seed, threads, cb), move || wake.request_repaint()));
+                    self.choice = None;
+                }
+            }
+        });
+        match &self.choice {
+            Some(Ok(c)) => { ui.label(c.summary()); }
+            Some(Err(e)) => { ui.colored_label(ui.visuals().error_fg_color, format!("The bootstrap of the choice failed: {e}")); }
+            None => {}
+        }
+        let weights: Vec<(String, f64)> = match (&self.choice, self.weights_from_choice) {
+            (Some(Ok(c)), true) => c.names.iter().enumerate().map(|(i, n)| (n.clone(), c.share(i))).collect(),
+            _ => aicc_weights,
+        };
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, 0, "Fits").on_hover_text("Each model's fit over the data");
             ui.selectable_value(&mut self.view, 1, "Ensemble prediction").on_hover_text("A prediction averaged over the models by their weights, with a band that includes their disagreement");
@@ -313,6 +361,15 @@ impl AltScreen {
                 }).collect();
                 self.pred = Some(ensemble_predict(&members, self.pred_run, self.pred_t_end, self.pred_dose).map(|cs| { let s = ensemble_summary(&cs); (cs, s) }));
             }
+        });
+        // how the models are weighted
+        let have_choice = matches!(self.choice, Some(Ok(_)));
+        if !have_choice { self.weights_from_choice = false; }
+        ui.horizontal(|ui| {
+            ui.label("Models weighted by");
+            changed |= ui.radio_value(&mut self.weights_from_choice, false, "their Akaike weights").changed();
+            changed |= ui.add_enabled(have_choice, egui::RadioButton::new(self.weights_from_choice, "their bootstrap wins"))
+                .on_disabled_hover_text("Bootstrap the choice first (above)").clicked() && { self.weights_from_choice = true; true };
         });
         // where each model's own band comes from
         if self.boot_n == 0 { self.boot_n = 200; }
@@ -509,6 +566,7 @@ impl AltScreen {
 
     fn fit_all(&mut self, ctx: &egui::Context, project: &Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>, rev: u64) {
         (self.done, self.failed, self.comparison, self.queue, self.pred, self.boots, self.boot_task) = (vec![], vec![], None, vec![], None, None, None);
+        (self.choice, self.choice_task) = (None, None);
         match main {
             Some(Ok(c)) => self.queue.push(Planned { name: "Main model".into(), compiled: c.clone() }),
             Some(Err(e)) => self.failed.push(format!("Main model: {e}")),

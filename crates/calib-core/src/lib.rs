@@ -22,7 +22,7 @@ pub mod uncertainty;
 pub use compile::{Axis, Compiled, FitStats, FreeParam, SeriesStats, Issue, Level, ParamKind, Quick, RunInfo, Step, Verdict, VerdictKind, Suggestion, check, compile, condition_summaries, guess_scales, suggest, suggest_pick, value_in_name};
 pub use data::{Column, CondSetting, TimedChange, Dataset, GroupSetting, Measure, NoiseChoice, ReadOut, Role, StartChoice};
 pub use job::{Effort, FitConfig, cores, default_threads, method_label, status_text, FitEvent, FitJob, FitSummary, Progress, Task};
-pub use alternatives::{AltProject, Alternative, Comparison, Edit, EnsembleCurve, Member, ModelFit, Ranked, Search, SearchMethod, SearchSetup, Tried, alt_project, bootstrap_models, candidate_alternative, compare, ensemble_predict, ensemble_summary};
+pub use alternatives::{AltProject, Alternative, Comparison, Edit, EnsembleCurve, Member, ModelFit, Ranked, Search, SearchMethod, SearchSetup, Tried, ChoiceBoot, alt_project, bootstrap_choice, bootstrap_models, candidate_alternative, compare, ensemble_predict, ensemble_summary};
 pub use model::ModelInfo;
 pub use project::{FitSettings, GlobalSearch, LocalMethod, ParamSetting, PriorKind, PriorSetting, Project, RunRecord};
 pub use uncertainty::{Band, BootResult, PredCurve, ProfileResult};

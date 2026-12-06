@@ -497,3 +497,84 @@ pub fn candidate_alternative(search: &Search, on: &[bool]) -> Alternative {
     a.edits = search.edits(on);
     a
 }
+
+/// How often each model is the best supported when the data are resampled: a bootstrap of the model choice.
+#[derive(Clone, Debug)]
+pub struct ChoiceBoot {
+    pub names: Vec<String>,
+    /// Replicates each model won (lowest AICc).
+    pub wins: Vec<usize>,
+    /// Replicates with a winner.
+    pub used: usize,
+    /// Replicates where no model could be refitted (or that were stopped).
+    pub failed: usize,
+}
+
+impl ChoiceBoot {
+    /// The share of replicates model `i` won.
+    pub fn share(&self, i: usize) -> f64 { if self.used == 0 { 0.0 } else { self.wins[i] as f64 / self.used as f64 } }
+
+    /// The bootstrap in words: how stable the choice of the best model is.
+    pub fn summary(&self) -> String {
+        if self.used == 0 { return "No replicate could be refitted.".into(); }
+        let mut order: Vec<usize> = (0..self.names.len()).collect();
+        order.sort_by(|a, b| self.wins[*b].cmp(&self.wins[*a]));
+        let (b, s) = (order[0], self.share(order[0]));
+        let head = format!("{} was the best supported in {:.0}% of {} resamples of the data", self.names[b], 100.0 * s, self.used);
+        let tail = if s >= 0.9 { "; the choice is stable.".to_string() }
+            else if s >= 0.6 { format!("; {} won {:.0}%: the choice is fairly but not fully stable.", self.names[order[1]], 100.0 * self.share(order[1])) }
+            else { format!("; {} won {:.0}%: the data do not settle which model is better, so use both (the ensemble prediction).", self.names[order[1]], 100.0 * self.share(order[1])) };
+        head + &tail
+    }
+}
+
+/// Bootstrap the choice between fitted models: resample the measurements (cases, with replacement), refit every
+/// model from its best fit to the same resample, and count which model has the lowest AICc. The models must have
+/// been fitted to the same data. progress(done, total, -) returns true to stop.
+pub fn bootstrap_choice(models: &[(String, std::sync::Arc<crate::compile::Compiled>, Vec<f64>)], n: usize, seed: u64, threads: usize,
+                        progress: &(dyn Fn(usize, usize, f64) -> bool + Sync)) -> Result<ChoiceBoot, String> {
+    use rayon::prelude::*;
+    use roadrunner_nitro::fit::{Data, Method, refit};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    if models.len() < 2 { return Err("Two or more fitted models are needed.".into()); }
+    // the measurements of each model in one shared order, so a resample means the same data points for all
+    let key = |m: &roadrunner_nitro::fit::Measurement| (m.time.to_bits(), m.value.to_bits());
+    let orders: Vec<Vec<usize>> = models.iter().map(|(_, c, _)| {
+        let mut o: Vec<usize> = (0..c.def.measurements.len()).collect();
+        o.sort_by_key(|&i| key(&c.def.measurements[i]));
+        o
+    }).collect();
+    let sig = |m: usize| -> Vec<(u64, u64)> { orders[m].iter().map(|&i| key(&models[m].1.def.measurements[i])).collect() };
+    let first = sig(0);
+    for m in 1..models.len() {
+        if sig(m) != first { return Err(format!("{} and {} were fitted to different data.", models[0].0, models[m].0)); }
+    }
+    let nm = first.len();
+    let (stop, done) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let one = |b: usize| -> Option<usize> {
+        if stop.load(Ordering::Relaxed) { return None; }
+        // a resample: how many times each data point is drawn
+        let mut s = seed ^ (b as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xD1B54A32D192ED03;
+        let mut next = || { s ^= s >> 12; s ^= s << 25; s ^= s >> 27; s.wrapping_mul(0x2545F4914F6CDD1D) };
+        let mut counts = vec![0.0; nm];
+        for _ in 0..nm { counts[(next() % nm as u64) as usize] += 1.0; }
+        let aicc: Vec<f64> = models.iter().enumerate().map(|(m, (_, c, theta))| {
+            let mut w = vec![0.0; nm];
+            for (j, &i) in orders[m].iter().enumerate() { w[i] = counts[j]; }
+            let d = Data { values: c.def.measurements.iter().map(|x| x.value).collect(), weights: w };
+            match refit(&c.problem, theta, &d, Method::Auto) {
+                Ok((_, nllh)) if nllh.is_finite() => crate::tables::criteria(nllh, nm, c.free.len()).1,
+                _ => f64::INFINITY,
+            }
+        }).collect();
+        let k = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if progress(k, n, f64::NAN) { stop.store(true, Ordering::Relaxed); }
+        aicc.iter().enumerate().filter(|x| x.1.is_finite()).min_by(|a, b| a.1.total_cmp(b.1)).map(|x| x.0)
+    };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
+    let winners: Vec<Option<usize>> = pool.install(|| (0..n).into_par_iter().map(one).collect());
+    let mut wins = vec![0; models.len()];
+    for w in winners.iter().flatten() { wins[*w] += 1; }
+    let used = wins.iter().sum();
+    Ok(ChoiceBoot { names: models.iter().map(|m| m.0.clone()).collect(), wins, used, failed: n - used })
+}
