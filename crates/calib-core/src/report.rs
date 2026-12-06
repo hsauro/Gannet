@@ -83,7 +83,7 @@ impl Chart {
     fn svg(&self) -> String {
         let legend: Vec<(&str, &str)> = self.lines.iter().map(|l| (l.3.as_str(), l.1.as_str())).chain(self.dots.iter().map(|d| (d.3.as_str(), d.1.as_str())))
             .filter(|l| !l.0.is_empty()).collect();
-        let (l, r, t, b) = (58.0, if legend.is_empty() { 12.0 } else { 110.0 }, if self.title.is_empty() { 10.0 } else { 26.0 }, 40.0);
+        let (l, r, t, b) = (58.0, if legend.is_empty() { 12.0 } else { (36.0 + 6.5 * legend.iter().map(|x| x.0.chars().count()).max().unwrap_or(0) as f64).max(110.0) }, if self.title.is_empty() { 10.0 } else { 26.0 }, 40.0);
         let mut xs: Vec<f64> = vec![];
         let mut ys: Vec<f64> = vec![];
         for (pts, ..) in &self.lines { for p in pts { xs.push(p[0]); ys.push(p[1]); } }
@@ -254,11 +254,14 @@ fn html_table(head: &[&str], rows: &[Vec<String>], tips: &[(&str, &str)], raw: O
     o + "</table>"
 }
 
+/// The page style shared by the reports.
+const STYLE: &str = "<style>body{font-family:sans-serif;max-width:960px;margin:24px auto;color:#222}td,th{padding:3px 10px;text-align:left;border-bottom:1px solid #ddd}    td.n{text-align:right;font-variant-numeric:tabular-nums}th[title],td[title]{cursor:help;text-decoration:underline dotted #999}    table{border-collapse:collapse;margin-bottom:8px}pre{background:#f6f6f6;padding:8px;overflow:auto}.w{color:#2e7d32}.a{color:#b26a00}.r{color:#c62828}    .note{color:#666;font-size:90%}dt{font-weight:bold;margin-top:6px}dd{margin-left:16px;color:#444}.verdict{font-size:110%;font-weight:bold}</style>";
+
 /// The report of the fit `s` of compiled problem `c` (with the quick and, if run, the profile uncertainty).
 /// `threads` is the number of worker threads the fit used, if known.
 pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quick>, profiles: Option<&ProfileResult>, boot: Option<&BootResult>,
             effort: &str, seed: u64, threads: Option<usize>) -> String {
-    let mut o = String::from("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Calibration report</title><style>        body{font-family:sans-serif;max-width:960px;margin:24px auto;color:#222}td,th{padding:3px 10px;text-align:left;border-bottom:1px solid #ddd}        td.n{text-align:right;font-variant-numeric:tabular-nums}th[title],td[title]{cursor:help;text-decoration:underline dotted #999}        table{border-collapse:collapse;margin-bottom:8px}pre{background:#f6f6f6;padding:8px;overflow:auto}.w{color:#2e7d32}.a{color:#b26a00}.r{color:#c62828}        .note{color:#666;font-size:90%}dt{font-weight:bold;margin-top:6px}dd{margin-left:16px;color:#444}</style></head><body>");
+    let mut o = format!("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Calibration report</title>{STYLE}</head><body>");
     o += &format!("<h1>Calibration report</h1><p>{}</p>", crate::project::now_utc());
     let n = c.def.measurements.len();
     o += &format!("<h2>Fit</h2><p>{} data set(s), {n} measurements, {} estimated parameters. Fit: {effort} ({} run), seed {}.                    The best fit was found by {} of {} starts{}.</p>",
@@ -340,4 +343,125 @@ pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quic
     }
     o += &format!("<h2>Model</h2><pre>{}</pre></body></html>", esc(&project.model));
     o
+}
+
+
+/// One fitted model in a comparison report: its name, what it is ("the model in Setup", a variant's changes, "its
+/// own model"), its own model text when it has one, and its fit.
+pub struct ReportModel<'a> {
+    pub name: &'a str,
+    pub what: String,
+    pub model_text: Option<&'a str>,
+    pub compiled: &'a Compiled,
+    pub theta: &'a [f64],
+}
+
+/// An ensemble prediction for the report: the run predicted, its curves and the sentence about them.
+pub struct ReportEnsemble<'a> { pub run: &'a str, pub curves: &'a [crate::alternatives::EnsembleCurve], pub summary: &'a str, pub weights_from: &'a str }
+
+/// A report of a comparison of models fitted to the same data: the verdict, the table, how stable the choice is,
+/// the nested tests, each model's parameters and fits, the ensemble prediction if one was made, and the models.
+pub fn comparison_html(project: &Project, models: &[ReportModel], cmp: &crate::alternatives::Comparison, nested: &[crate::alternatives::Lrt],
+                       choice: Option<&crate::alternatives::ChoiceBoot>, ensemble: Option<&ReportEnsemble>) -> String {
+    let mut o = format!("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Model comparison</title>{STYLE}</head><body>");
+    o += &format!("<h1>Model comparison</h1><p>{}</p>", crate::project::now_utc());
+    let n = models.first().map_or(0, |m| m.compiled.def.measurements.len());
+    o += &format!("<p>{} models fitted to the same {} data set(s), {n} measurements.</p>", models.len(), project.enabled().count());
+    o += &format!("<p class='verdict'>{}</p>", esc(&cmp.verdict));
+    if let Some(c) = choice { o += &format!("<p>{}</p>", esc(&c.summary())); }
+    if !cmp.warnings.is_empty() { o += "<ul>"; for w in &cmp.warnings { o += &format!("<li class='a'>{}</li>", esc(w)); } o += "</ul>"; }
+
+    o += "<h2>The models</h2><table>";
+    for m in models { o += &format!("<tr><td><b>{}</b></td><td>{}</td></tr>", esc(m.name), esc(&m.what)); }
+    o += "</table>";
+
+    o += "<h2>Comparison</h2>";
+    let mut head = vec!["Model", "Estimated", "-log L", "AIC", "AICc", "BIC", "Delta", "Weight", "Not determined"];
+    if choice.is_some() { head.push("Bootstrap wins"); }
+    let rows: Vec<Vec<String>> = cmp.rows.iter().map(|r| {
+        let mut v = vec![r.name.clone(), r.k.to_string(), num(r.nllh), num(r.aic), num(r.aicc), num(r.bic), format!("{:.1}", r.delta),
+                         format!("{:.0}%", 100.0 * r.weight), r.not_determined.to_string()];
+        if let Some(c) = choice { v.push(c.names.iter().position(|x| x == &r.name).map_or("-".into(), |i| format!("{:.0}%", 100.0 * c.share(i)))); }
+        v
+    }).collect();
+    let tips = [("Estimated", "Estimated values: parameters and error levels"),
+                ("AICc", "Akaike information criterion for small samples: fit against the number of estimated values. Lower is better."),
+                ("Delta", "AICc above the best model's: under 2 no real difference, over 10 decisive"),
+                ("Weight", "Akaike weight: the support for each model among those compared"),
+                ("Not determined", "Parameters the data do not determine"),
+                ("Bootstrap wins", "How often the model had the lowest AICc when the data were resampled")];
+    o += &html_table(&head, &rows, &tips, None);
+    if !nested.is_empty() {
+        o += "<h3>Nested models (likelihood-ratio test)</h3><ul>";
+        for t in nested { o += &format!("<li>{}</li>", esc(&t.sentence())); }
+        o += "</ul>";
+    }
+
+    // each model's estimates side by side, by parameter
+    o += "<h2>Parameters</h2>";
+    let mut labels: Vec<String> = vec![];
+    for m in models { for f in &m.compiled.free { if !labels.contains(&f.label) { labels.push(f.label.clone()); } } }
+    let mut phead: Vec<&str> = vec!["Parameter"];
+    phead.extend(models.iter().map(|m| m.name));
+    let prow: Vec<Vec<String>> = labels.iter().map(|l| {
+        let mut r = vec![l.clone()];
+        for m in models {
+            r.push(m.compiled.free.iter().position(|f| &f.label == l).map_or("-".into(), |k| num(m.compiled.free[k].unscale(m.theta[k]))));
+        }
+        r
+    }).collect();
+    o += &html_table(&phead, &prow, &[], None);
+    o += "<p class='note'>A dash: not estimated in that model (fixed, or not in it).</p>";
+
+    // the fits over the data, a line colour per model
+    o += "<h2>Data and models</h2>";
+    let first = models.first();
+    for (i, d) in project.enabled() {
+        let Some(c0) = first.map(|m| m.compiled) else { break };
+        let a = c0.axis(i);
+        let mut ch = Chart::new(720.0, 320.0, &axis_name(&a.label, a.log), "concentration");
+        let data: Vec<[f64; 2]> = c0.series.iter().filter(|s| s.dataset == i).flat_map(|s| s.points.iter().map(|p| [on_scale(a.log, p[0]), p[1]])).collect();
+        for (k, m) in models.iter().enumerate() {
+            let color = COLORS[k % COLORS.len()].to_string();
+            for (j, (_, _, pts)) in m.compiled.curves(i, m.theta).unwrap_or_default().into_iter().enumerate() {
+                let line: Vec<[f64; 2]> = pts.iter().map(|p| [on_scale(a.log, p[0]), p[1]]).collect();
+                ch.lines.push((line, color.clone(), false, if j == 0 { m.name.to_string() } else { String::new() }));
+            }
+        }
+        ch.dots.push((data, "#333333".into(), 3.0, "data".into()));
+        o += &format!("<h3>{}</h3>{}", esc(&d.name), ch.svg());
+    }
+
+    if let Some(e) = ensemble {
+        o += &format!("<h2>Ensemble prediction</h2><p>{}: the models' predictions averaged by {}; the dashed band adds each model's own \
+                      uncertainty to how far the models disagree.</p><p><b>{}</b></p>", esc(e.run), esc(e.weights_from), esc(e.summary));
+        for (i, c) in e.curves.iter().enumerate() {
+            let line = |v: &[f64]| c.times.iter().zip(v).map(|(t, y)| [*t, *y]).collect::<Vec<[f64; 2]>>();
+            let col = COLORS[i % COLORS.len()].to_string();
+            let mut ch = Chart::new(720.0, 300.0, "time", &c.column);
+            ch.title = c.column.clone();
+            for (k, (name, w, v)) in c.models.iter().enumerate() {
+                ch.lines.push((line(v), COLORS[(k + 3) % COLORS.len()].to_string(), false, format!("{name} ({:.0}%)", 100.0 * w)));
+            }
+            ch.lines.push((line(&c.value), col.clone(), false, "ensemble".into()));
+            ch.lines.push((line(&c.lower), col.clone(), true, "95% band".into()));
+            ch.lines.push((line(&c.upper), col, true, String::new()));
+            o += &ch.svg();
+        }
+    }
+
+    o += "<h2>How the comparison works</h2><dl>\
+          <dt>AICc and Akaike weights</dt><dd>Each model's fit (-log L) is charged for its number of estimated values; the lowest AICc is \
+          best supported. A difference under 2 is no real difference, over 10 is decisive. The weights turn the differences into shares of support.</dd>\
+          <dt>Bootstrap of the choice</dt><dd>The data points are resampled with replacement and every model is refitted to the same resample; \
+          the share of resamples each model wins says how stable the choice is.</dd>\
+          <dt>Likelihood-ratio test</dt><dd>For a model that is another with some freedom taken away (parameters fixed, reactions removed): does \
+          the extra freedom fit better than chance would? When a term is switched off at 0 or a reaction removed, the p-value is conservative.</dd></dl>";
+
+    o += "<h2>Models</h2>";
+    o += &format!("<h3>Main model</h3><pre>{}</pre>", esc(&project.model));
+    for m in models.iter().filter(|m| m.model_text.is_some()) {
+        o += &format!("<h3>{}</h3><pre>{}</pre>", esc(m.name), esc(m.model_text.unwrap_or("")));
+    }
+    o + "</body></html>"
 }

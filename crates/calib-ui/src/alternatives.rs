@@ -52,6 +52,9 @@ pub struct AltScreen {
     choice_n: usize,
     /// Weight the ensemble by the bootstrap wins instead of the Akaike weights.
     weights_from_choice: bool,
+    /// Save the comparison report (asked for this frame, done at the start of the next).
+    report_pending: bool,
+    report_msg: Option<String>,
     /// The ensemble prediction and its summary in words.
     pred: Option<Result<(Vec<EnsembleCurve>, String), String>>,
     /// The centre shows the search over switches instead of a model.
@@ -73,6 +76,7 @@ impl AltScreen {
     pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, main: Option<Result<Arc<Compiled>, String>>, rev: u64) -> bool {
         if self.starts == 0 { self.starts = 5; }
         self.poll(ui.ctx());
+        if std::mem::take(&mut self.report_pending) { self.save_report(project); }
         if let Some(t) = &mut self.choice_task {
             match t.take() {
                 Some(r) => { self.choice = Some(r); self.choice_task = None; self.pred = None; }
@@ -243,6 +247,13 @@ impl AltScreen {
         ui.add_space(6.0);
         ui.label(egui::RichText::new(&cmp.verdict).strong());
         for w in &cmp.warnings { ui.colored_label(ui.visuals().warn_fg_color, w); }
+        ui.horizontal(|ui| {
+            if ui.add(Button::new("Save comparison report...").size(ButtonSize::Small).outline())
+                .on_hover_text("An HTML page with the verdict, the table, the nested tests and the bootstrap of the choice if run, each model's parameters and fits, the ensemble prediction if made, and the models").clicked() {
+                self.report_pending = true;
+            }
+            if let Some(m) = &self.report_msg { ui.weak(m); }
+        });
         ui.add_space(6.0);
         let choice = match &self.choice { Some(Ok(c)) => Some(c), _ => None };
         egui::Grid::new("calib_alt_table").striped(true).num_columns(8).spacing([16.0, 6.0]).show(ui, |ui| {
@@ -570,6 +581,32 @@ impl AltScreen {
         };
         self.search_round.push(t);
         self.next_candidate(ctx, project, info, main);
+    }
+
+    /// Write the comparison report of the current fits (with the bootstrap of the choice and the ensemble
+    /// prediction when they were made).
+    fn save_report(&mut self, project: &Project) {
+        let Some(Ok(cmp)) = &self.comparison else { return };
+        let Some(path) = rfd::FileDialog::new().add_filter("HTML", &["html"]).set_file_name("model-comparison.html").save_file() else { return };
+        let models: Vec<calib_core::report::ReportModel> = self.done.iter().map(|d| {
+            let alt = project.alternatives.iter().find(|a| a.name == d.name);
+            calib_core::report::ReportModel {
+                name: &d.name,
+                what: alt.map_or_else(|| "the model in Setup".to_string(), |a| a.summary()),
+                model_text: alt.filter(|a| !a.is_variant()).map(|a| a.model.as_str()),
+                compiled: &d.compiled, theta: &d.summary.theta,
+            }
+        }).collect();
+        let names: Vec<String> = project.datasets.iter().map(|d| d.name.clone()).collect();
+        let run = self.done.first().filter(|d| self.pred_run < d.compiled.runs.len()).map(|d| d.compiled.run_name(self.pred_run, &names)).unwrap_or_default();
+        let weights_from = if self.weights_from_choice { "their bootstrap wins" } else { "their Akaike weights" };
+        let ens = match &self.pred { Some(Ok((curves, summary))) => Some(calib_core::report::ReportEnsemble { run: &run, curves, summary, weights_from }), _ => None };
+        let choice = match &self.choice { Some(Ok(c)) => Some(c), _ => None };
+        let html = calib_core::report::comparison_html(project, &models, cmp, &self.nested, choice, ens.as_ref());
+        self.report_msg = Some(match std::fs::write(&path, html) {
+            Ok(()) => format!("Saved to {}", path.display()),
+            Err(e) => format!("Could not save the report: {e}"),
+        });
     }
 
     fn fit_all(&mut self, ctx: &egui::Context, project: &Project, info: &ModelInfo, main: &Option<Result<Arc<Compiled>, String>>, rev: u64) {

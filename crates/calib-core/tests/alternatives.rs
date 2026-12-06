@@ -241,3 +241,46 @@ fn likelihood_ratio_tests_for_nested_variants() {
     assert!(tests.iter().all(|t| t.restricted != "rival" && t.full != "rival"), "a model of its own is never taken as nested");
     assert!(find("main", "k2 known").is_none(), "the larger model is never the restricted one");
 }
+
+#[test]
+fn comparison_report_has_every_part() {
+    use calib_core::report::{ReportEnsemble, ReportModel, comparison_html};
+    use calib_core::{Member, NestedFit, ensemble_predict, ensemble_summary, nested_tests};
+    let (mut p, info) = main_project();
+    let mut a = Alternative::variant("k2 known"); a.edits = vec![Edit::Fix { id: "k2".into(), value: 0.25 }];
+    let rival = Alternative::own_model("second order", &demo::MODEL.replace("J2: S2 -> ; k2*S2", "J2: S2 -> ; k2*S2^2"));
+    p.alternatives = vec![a, rival];
+    let mut built: Vec<(String, String, Option<String>, Option<Vec<Edit>>, std::sync::Arc<calib_core::Compiled>, Vec<f64>, ModelFit)> = vec![];
+    let projects: Vec<(String, String, Option<String>, Option<Vec<Edit>>, Project, ModelInfo)> = std::iter::once(("Main model".to_string(), "the model in Setup".to_string(), None, Some(vec![]), p.clone(), info.clone()))
+        .chain(p.alternatives.iter().map(|a| { let ap = alt_project(&p, &info, a).unwrap();
+            (a.name.clone(), a.summary(), (!a.is_variant()).then(|| a.model.clone()), a.is_variant().then(|| a.edits.clone()), ap.project, ap.info) })).collect();
+    for (name, what, text, edits, pp, ii) in projects {
+        let c = compile(&pp, &ii).unwrap();
+        let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough.config(3), || {});
+        let s = loop {
+            if let Some(s) = job.poll().into_iter().find_map(|e| if let FitEvent::Finished(s) = e { Some(s) } else { None }) { break s; }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mf = ModelFit::of(&name, &c, &s);
+        built.push((name, what, text, edits, std::sync::Arc::new(c), s.theta, mf));
+    }
+    let cmp = compare(&built.iter().map(|b| b.6.clone()).collect::<Vec<_>>()).unwrap();
+    let nf: Vec<NestedFit> = built.iter().map(|b| NestedFit { name: &b.0, edits: b.3.as_deref(), nllh: b.6.nllh, k: b.6.k }).collect();
+    let nested = nested_tests(&nf);
+    let boot_in: Vec<(String, std::sync::Arc<calib_core::Compiled>, Vec<f64>)> = built.iter().map(|b| (b.0.clone(), b.4.clone(), b.5.clone())).collect();
+    let choice = calib_core::bootstrap_choice(&boot_in, 20, 3, 0, &|_, _, _| false).unwrap();
+    let w = |n: &str| cmp.rows.iter().find(|r| r.name == n).unwrap().weight;
+    let covs: Vec<Vec<f64>> = built.iter().map(|b| b.4.quick(&b.5).unwrap().cov).collect();
+    let members: Vec<Member> = built.iter().zip(&covs).map(|(b, cv)| Member { name: &b.0, weight: w(&b.0), compiled: &b.4, theta: &b.5, cov: Some(cv), boot: None }).collect();
+    let curves = ensemble_predict(&members, 0, 30.0, None).unwrap();
+    let summary = ensemble_summary(&curves);
+    let ens = ReportEnsemble { run: "Time course", curves: &curves, summary: &summary, weights_from: "their Akaike weights" };
+    let models: Vec<ReportModel> = built.iter().map(|b| ReportModel { name: &b.0, what: b.1.clone(), model_text: b.2.as_deref(), compiled: &b.4, theta: &b.5 }).collect();
+    let html = comparison_html(&p, &models, &cmp, &nested, Some(&choice), Some(&ens));
+    for part in ["<h1>Model comparison</h1>", &cmp.verdict.replace('\'', "&#39;"), "Bootstrap wins", "Nested models", "<h2>Parameters</h2>",
+                 "<h2>Data and models</h2>", "<h2>Ensemble prediction</h2>", "variant: k2 fixed at 0.25", "second order", "k2*S2^2", "<svg"] {
+        assert!(html.contains(part), "the report lacks {part}");
+    }
+    assert_eq!(html.matches("<svg").count(), 1 + 2, "one fit plot (one data set) and one ensemble plot per measured quantity");
+    assert!(html.ends_with("</body></html>"));
+}
