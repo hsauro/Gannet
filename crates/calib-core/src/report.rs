@@ -271,14 +271,18 @@ const STYLE: &str = "<style>body{font-family:sans-serif;max-width:960px;margin:2
 
 /// The report of the fit `s` of compiled problem `c` (with the quick and, if run, the profile uncertainty).
 /// `threads` is the number of worker threads the fit used, if known.
-/// `band_from_boot`: draw a 95% confidence band around the fitted curves, from the bootstrap (true) or the Fisher
-/// information (false); None draws no band.
+/// A band to draw around the fitted curves in a report: from the bootstrap or the Fisher information, and with the
+/// measurement noise (a prediction interval) or without (a confidence band).
+#[derive(Clone, Copy, Debug)]
+pub struct ReportBand { pub from_boot: bool, pub noise: bool }
+
+/// `band`: a 95% band around the fitted curves (None: no band).
 pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quick>, profiles: Option<&ProfileResult>, boot: Option<&BootResult>,
-            effort: &str, seed: u64, threads: Option<usize>, band_from_boot: Option<bool>) -> String {
+            effort: &str, seed: u64, threads: Option<usize>, band: Option<ReportBand>) -> String {
     let mut o = format!("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Calibration report</title>{STYLE}</head><body>");
     o += &format!("<h1>Calibration report</h1><p>{}</p>", crate::project::now_utc());
     let n = c.def.measurements.len();
-    o += &format!("<h2>Fit</h2><p>{} data set(s), {n} measurements, {} estimated parameters. Fit: {effort} ({} run), seed {}.                    The best fit was found by {} of {} starts{}.</p>",
+    o += &format!("<h2>Fit</h2><p>{} data set(s), {n} measurements, {} estimated parameters. Fit: {effort} ({} run), seed {}. The best fit was found by {} of {} starts{}.</p>",
                   project.enabled().count(), c.free.len(), s.n_starts, seed, s.n_at_best, s.objectives.len(), if s.stopped { " (stopped early)" } else { "" });
 
     // parameters first: what most readers want
@@ -296,7 +300,7 @@ pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quic
         cells
     }).collect();
     o += &html_table(&head, &rows, &tables::EST_TIPS, Some(7));
-    o += "<p class='note'>Standard errors come from the curvature of the fit at the best values and assume the model is close to linear there;           for log-scale parameters they are approximate. The 95% interval is from the profile where one was run.</p>";
+    o += "<p class='note'>Standard errors come from the curvature of the fit at the best values and assume the model is close to linear there; for log-scale parameters they are approximate. The 95% interval is from the profile where one was run.</p>";
     let priors: Vec<Vec<String>> = tables::priors(c).into_iter().map(|(l, d)| vec![l, d]).collect();
     if !priors.is_empty() {
         o += "<h3>Priors</h3>";
@@ -346,19 +350,25 @@ pub fn html(project: &Project, c: &Compiled, s: &FitSummary, quick: Option<&Quic
     if let Some(b) = boot { o += &bootstrap_section(c, s, b); }
     o += "<h2>Data and model</h2>";
     // the band, if asked for and its source is there
-    let band = match (band_from_boot, boot, quick) {
+    let noise = band.is_some_and(|b| b.noise);
+    let band = match (band.map(|b| b.from_boot), boot, quick) {
         (Some(true), Some(b), _) => Some((crate::Band::Ensemble(&b.thetas), "the bootstrap")),
         (Some(_), _, Some(q)) => Some((crate::Band::Linear(&q.cov), "the Fisher information")),
         _ => None,
     };
     if let Some((_, from)) = &band {
-        o += &format!("<p class='note'>Shaded: the 95% confidence band of each model curve, from {from}: where the curve could lie given \
-                       the uncertainty of the estimates (not where new measurements would fall).</p>");
+        o += &if noise {
+            format!("<p class='note'>Shaded: the 95% prediction interval around each model curve: where a new measurement would fall, \
+                     the uncertainty of the curve (from {from}) and the measurement noise together.</p>")
+        } else {
+            format!("<p class='note'>Shaded: the 95% confidence band of each model curve, from {from}: where the curve could lie given \
+                     the uncertainty of the estimates (not where new measurements would fall).</p>")
+        };
     }
     for (i, d) in project.enabled() {
         let curves = c.curves(i, &s.theta).unwrap_or_default();
         let bands = band.as_ref().and_then(|(b, _)| c.curve_bands(i, &s.theta, match b {
-            crate::Band::Linear(cov) => crate::Band::Linear(cov), crate::Band::Ensemble(t) => crate::Band::Ensemble(t) }).ok()).unwrap_or_default();
+            crate::Band::Linear(cov) => crate::Band::Linear(cov), crate::Band::Ensemble(t) => crate::Band::Ensemble(t) }, noise).ok()).unwrap_or_default();
         let a = c.axis(i);
         // along time, a series per column and run; along the dose, one per column and group, its doses merged
         // (as the Fit plot draws them), so one curve and band serve all the doses

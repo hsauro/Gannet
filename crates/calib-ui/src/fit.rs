@@ -64,7 +64,7 @@ pub(crate) enum BandFrom { #[default] Off, Fisher, Bootstrap }
 
 /// What a computed band belongs to: the data set, its source, the fit (its theta) and the bootstrap (its size).
 #[derive(Clone, PartialEq)]
-struct BandKey { dataset: usize, from: BandFrom, theta: Vec<u64>, boot: usize }
+struct BandKey { dataset: usize, from: BandFrom, noise: bool, theta: Vec<u64>, boot: usize }
 
 /// Curves with their bands, or why there is no band.
 type BandResult = Result<Vec<(String, String, Vec<[f64; 4]>)>, String>;
@@ -119,6 +119,8 @@ pub struct FitWorkspace {
     pub(crate) lower: crate::lower_plot::LowerState,
     /// The 95% confidence band around the fitted curves, and where it comes from.
     pub(crate) band: BandFrom,
+    /// Widen the band by the measurement noise: a prediction interval (where new data would fall).
+    pub(crate) band_noise: bool,
     /// The band last computed, for what: recomputed only when the fit, the data set or the source changes.
     band_cache: Option<(BandKey, BandResult)>,
 }
@@ -323,7 +325,7 @@ impl FitWorkspace {
         let se = r.quick.as_ref().map_or(vec![None; r.compiled.free.len()], |q| r.compiled.std_errors(&r.summary.theta, q).0);
         egui::Grid::new("calib_result_grid").striped(true).num_columns(4).spacing([28.0, 8.0]).show(ui, |ui| {
             ui.strong("Parameter"); ui.strong("Estimate (95% interval)");
-            ui.strong("+/-").on_hover_text("Half-width of a symmetric 95% interval: 1.96 x the standard error.                 The interval in brackets can be uneven: for log-scale parameters it is symmetric on the log scale, it is cut at                 the range limits, and profiles (Uncertainty tab) follow the data.");
+            ui.strong("+/-").on_hover_text("Half-width of a symmetric 95% interval: 1.96 x the standard error. The interval in brackets can be uneven: for log-scale parameters it is symmetric on the log scale, it is cut at the range limits, and profiles (Uncertainty tab) follow the data.");
             ui.strong("Verdict"); ui.end_row();
             for (k, f) in r.compiled.free.iter().enumerate() {
                 ui.label(&f.label);
@@ -661,9 +663,15 @@ impl FitWorkspace {
                             for b in [BandFrom::Fisher, BandFrom::Bootstrap] { ui.selectable_value(&mut self.band, b, label(b)); }
                         });
                     }
+                    if self.band != BandFrom::Off {
+                        ui.add(Checkbox::new(&mut self.band_noise, "+ noise")).on_hover_text(
+                            "Add the measurement noise: the band then shows where a new measurement would fall (a prediction \
+                             interval), not only where the curve could lie.");
+                    }
                     let mut on = self.band != BandFrom::Off;
                     if ui.add(Checkbox::new(&mut on, "95% band")).on_hover_text(
-                        "Shade where the model curve could lie, given the uncertainty of the estimates (a confidence band).                          It is not where new data would fall: that also needs the measurement noise.").changed() {
+                        "Shade where the model curve could lie, given the uncertainty of the estimates (a confidence band). \
+                         Tick + noise to see where new data would fall instead.").changed() {
                         self.band = if on { BandFrom::Fisher } else { BandFrom::Off };
                     }
                 });
@@ -673,12 +681,12 @@ impl FitWorkspace {
         let bands: Option<BandResult> = match (&self.result, self.band) {
             (Some(r), BandFrom::Fisher | BandFrom::Bootstrap) if self.live.is_none() => {
                 let from = if self.band == BandFrom::Bootstrap && r.boot.is_some() { BandFrom::Bootstrap } else { BandFrom::Fisher };
-                let key = BandKey { dataset: self.dataset, from, theta: r.summary.theta.iter().map(|v| v.to_bits()).collect(),
+                let key = BandKey { dataset: self.dataset, from, noise: self.band_noise, theta: r.summary.theta.iter().map(|v| v.to_bits()).collect(),
                                     boot: r.boot.as_ref().map_or(0, |b| b.thetas.len()) };
                 if !matches!(&self.band_cache, Some((k, _)) if *k == key) {
                     let res = match (from, &r.boot, &r.quick) {
-                        (BandFrom::Bootstrap, Some(b), _) => r.compiled.curve_bands(self.dataset, &r.summary.theta, calib_core::Band::Ensemble(&b.thetas)),
-                        (_, _, Ok(q)) => r.compiled.curve_bands(self.dataset, &r.summary.theta, calib_core::Band::Linear(&q.cov)),
+                        (BandFrom::Bootstrap, Some(b), _) => r.compiled.curve_bands(self.dataset, &r.summary.theta, calib_core::Band::Ensemble(&b.thetas), self.band_noise),
+                        (_, _, Ok(q)) => r.compiled.curve_bands(self.dataset, &r.summary.theta, calib_core::Band::Linear(&q.cov), self.band_noise),
                         (_, _, Err(e)) => Err(format!("No band: the Fisher information is not available ({e}). Run the bootstrap for a band from it.")),
                     };
                     self.band_cache = Some((key, res));

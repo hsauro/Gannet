@@ -111,10 +111,14 @@ fn profiles_bootstrap_bands_and_report() {
     assert!(html.contains("<svg") && html.contains("k1") && html.contains("profile"));
     assert!(!html.contains("<polygon"), "no band unless asked for");
     for from_boot in [false, true] {
-        let with = calib_core::report::html(&p, &c, &s, Some(&q), Some(&pr), Some(&b), "Thorough", 11, None, Some(from_boot));
+        let band = calib_core::report::ReportBand { from_boot, noise: false };
+        let with = calib_core::report::html(&p, &c, &s, Some(&q), Some(&pr), Some(&b), "Thorough", 11, None, Some(band));
         assert!(with.contains("<polygon") && with.contains("95% confidence band"), "band from the bootstrap: {from_boot}");
         assert!(with.contains(if from_boot { "from the bootstrap" } else { "from the Fisher information" }));
     }
+    let band = calib_core::report::ReportBand { from_boot: false, noise: true };
+    let with = calib_core::report::html(&p, &c, &s, Some(&q), Some(&pr), Some(&b), "Thorough", 11, None, Some(band));
+    assert!(with.contains("<polygon") && with.contains("95% prediction interval"));
     for part in ["Std error", "Covariance matrix", "Correlation matrix", "How the fit ran", "Reduced chi-square", "R-squared", "Per data set",
                  "Per measured quantity", "What the numbers mean", "Profile likelihoods", "All parameters together", "Bootstrap", "Pairs"] {
         assert!(html.contains(part), "report lacks {part}");

@@ -750,12 +750,20 @@ impl Compiled {
         }).collect())
     }
 
-    /// The model curves of data set `dataset` at theta with a 95% confidence band: (model quantity, run label,
-    /// points [x, y, lower, upper]). The band says where the curve could lie given the uncertainty of the estimates,
-    /// not where new data would fall: linearised from a covariance of the free parameters, or the percentiles of
-    /// the curves over an ensemble of fits (the bootstrap's). Parameters with zero rows in the covariance (those the
-    /// data do not fix) add nothing to a linearised band.
-    pub fn curve_bands(&self, dataset: usize, theta: &[f64], band: crate::Band) -> Result<Vec<(String, String, Vec<[f64; 4]>)>, String> {
+    /// The model curves of data set `dataset` at theta with a 95% band: (model quantity, run label, points
+    /// [x, y, lower, upper]).
+    ///
+    /// Without `noise`, a confidence band: where the curve could lie given the uncertainty of the estimates,
+    /// linearised from a covariance of the free parameters, or the percentiles of the curves over an ensemble of fits
+    /// (the bootstrap's). Parameters with zero rows in the covariance (those the data do not fix) add nothing to a
+    /// linearised band.
+    ///
+    /// With `noise`, a prediction interval: where a new measurement would fall, the curve's uncertainty and the
+    /// measurement noise together. The noise is the observable's own at each point (estimated error levels, errors
+    /// that grow with the value, relative errors, scale factors); where the data give the errors, the typical (median)
+    /// SD of that series. The two are added as variances on the observable's scale (log for log-scale data, so the
+    /// interval is uneven there); a Laplace (robust) error counts with its SD.
+    pub fn curve_bands(&self, dataset: usize, theta: &[f64], band: crate::Band, noise: bool) -> Result<Vec<(String, String, Vec<[f64; 4]>)>, String> {
         let Some(c) = self.curves.iter().find(|c| c.dataset == dataset) else { return Ok(vec![]) };
         let b: Vec<[f64; 3]> = match band {
             crate::Band::Linear(cov) => c.pred.linear(theta, cov, 0.95)?.iter().map(|x| [x[0], x[2], x[3]]).collect(),
@@ -765,9 +773,38 @@ impl Compiled {
                 v.iter().zip(&e).map(|(v, e)| [*v, e[1], e[2]]).collect()
             }
         };
+        let sigma = if noise { Some(c.pred.problem.predict(theta)?.1) } else { None };
+        let dose = self.axis(dataset).label != "time";
+        let z = 1.959963984540054;
         let mut at = 0;
         Ok(c.items.iter().map(|it| {
-            let pts = it.xs.iter().zip(&b[at..at + it.xs.len()]).map(|(&x, y)| [x, y[0], y[1], y[2]]).collect();
+            let seg = &b[at..at + it.xs.len()];
+            let pts = match &sigma {
+                None => it.xs.iter().zip(seg).map(|(&x, y)| [x, y[0], y[1], y[2]]).collect(),
+                Some(sig) => {
+                    let obs = self.def.observables.iter().find(|o| o.id == it.target);
+                    let scale = obs.map_or(Scale::Lin, |o| o.transform);
+                    let laplace = obs.is_some_and(|o| matches!(o.noise, Noise::Laplace));
+                    // the data's own SDs, where the file gives them: their median for the whole curve
+                    let mut given: Vec<f64> = self.series.iter()
+                        .filter(|s| s.dataset == dataset && s.output == it.target && (if dose { &s.group } else { &s.run }) == &it.run)
+                        .flat_map(|s| s.sd.iter().copied()).collect::<Option<Vec<f64>>>().unwrap_or_default();
+                    given.sort_by(|a, b| a.total_cmp(b));
+                    let data_sd = (!given.is_empty()).then(|| given[given.len() / 2]);
+                    let (f, finv): (fn(f64) -> f64, fn(f64) -> f64) = match scale {
+                        Scale::Lin => (|v| v, |v| v),
+                        Scale::Log => (f64::ln, f64::exp),
+                        Scale::Log10 => (f64::log10, |v| 10f64.powf(v)),
+                    };
+                    it.xs.iter().zip(seg).zip(&sig[at..at + it.xs.len()]).map(|((&x, y), &s)| {
+                        let (ty, conf) = (f(y[0]), (f(y[2]) - f(y[1])) / (2.0 * z));
+                        let conf = if conf.is_finite() { conf } else { 0.0 };
+                        let s = data_sd.unwrap_or(s) * if laplace { std::f64::consts::SQRT_2 } else { 1.0 };
+                        let tot = (conf * conf + s * s).sqrt();
+                        [x, y[0], finv(ty - z * tot), finv(ty + z * tot)]
+                    }).collect()
+                }
+            };
             at += it.xs.len();
             (it.target.clone(), it.run.clone(), pts)
         }).collect())

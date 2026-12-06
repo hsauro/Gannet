@@ -230,7 +230,7 @@ fn confidence_bands_around_the_fitted_curves() {
     for ds in [0, 1] {
         let curves = c.curves(ds, &s.theta).unwrap();
         let t0 = Instant::now();
-        let bands = c.curve_bands(ds, &s.theta, calib_core::Band::Linear(&q.cov)).expect("linear band");
+        let bands = c.curve_bands(ds, &s.theta, calib_core::Band::Linear(&q.cov), false).expect("linear band");
         println!("data set {ds}: linear band in {:?}", t0.elapsed());
         assert_eq!(bands.len(), curves.len());
         for ((_, _, pts), (_, _, cv)) in bands.iter().zip(&curves) {
@@ -252,9 +252,28 @@ fn confidence_bands_around_the_fitted_curves() {
         }).collect();
         assert_eq!(members.len(), 40 * n);
         let t0 = Instant::now();
-        let eb = c.curve_bands(ds, &s.theta, calib_core::Band::Ensemble(&members)).expect("ensemble band");
+        let eb = c.curve_bands(ds, &s.theta, calib_core::Band::Ensemble(&members), false).expect("ensemble band");
         println!("data set {ds}: ensemble band (40 members) in {:?}", t0.elapsed());
         assert_eq!(eb.len(), curves.len());
         assert!(eb.iter().all(|(_, _, pts)| pts.iter().all(|b| b[2] <= b[3])));
+
+        // the prediction interval holds the confidence band, and is wider by about the measurement noise
+        let pi = c.curve_bands(ds, &s.theta, calib_core::Band::Linear(&q.cov), true).expect("prediction interval");
+        let mut sds: Vec<f64> = c.series.iter().filter(|x| x.dataset == ds).flat_map(|x| x.sd.iter().flatten().copied()).collect();
+        sds.sort_by(|a, b| a.total_cmp(b));
+        for ((_, _, p), (_, _, b)) in pi.iter().zip(&bands) {
+            for (p, b) in p.iter().zip(b) {
+                assert!(p[2] <= b[2] + 1e-12 && p[3] >= b[3] - 1e-12, "the interval holds the band: {p:?} {b:?}");
+                assert!((p[1] - b[1]).abs() < 1e-12);
+            }
+            let half = p.iter().map(|x| 0.5 * (x[3] - x[2])).fold(f64::INFINITY, f64::min);
+            println!("data set {ds}: narrowest prediction half-width {half:.4}, data SDs {:?}", sds.first().zip(sds.last()));
+            // at least the noise: 1.96 x the data's SD (dose response, SDs in the file) or the estimated error level
+            let floor = if let Some(m) = sds.get(sds.len() / 2) { 1.96 * m } else {
+                let k = c.free.iter().position(|f| f.kind == calib_core::ParamKind::Noise).expect("an error level");
+                1.96 * c.free[k].unscale(s.theta[k])
+            };
+            assert!(half >= floor * 0.999, "half-width {half} below the noise {floor}");
+        }
     }
 }
