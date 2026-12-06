@@ -7,6 +7,7 @@ mod alternatives;
 mod fit;
 mod fit_detail;
 mod fit_tabs;
+mod guide;
 mod lower_plot;
 mod palette;
 mod petab_view;
@@ -46,6 +47,8 @@ pub struct Calibration {
     petab_tab: usize,
     /// Notes to show once (a PEtab import's mapping notes, an export's).
     notes: Option<(String, Vec<String>)>,
+    /// The "I want to..." guide being followed, if any.
+    guide: Option<guide::Guide>,
 }
 
 impl Default for Calibration {
@@ -57,7 +60,7 @@ impl Calibration {
         let mut c = Calibration {
             project, rev: 1, saved_rev: 1, info: Err(String::new()), info_for: "\u{0}".into(), issues: vec![], auto_scales: vec![], issues_rev: 0,
             compiled: None, mode: Mode::Setup, setup: setup::Setup::default(), fit: fit::FitWorkspace::default(),
-            alt: alternatives::AltScreen::default(), palette: palette::Palette::default(), petab_tab: 0, notes: None,
+            alt: alternatives::AltScreen::default(), palette: palette::Palette::default(), petab_tab: 0, notes: None, guide: None,
         };
         c.refresh();
         c.saved_rev = c.rev;
@@ -67,11 +70,16 @@ impl Calibration {
 
     pub fn project(&self) -> &Project { &self.project }
     /// Replace the project (New, Open): all screens start afresh.
-    pub fn set_project(&mut self, project: Project) { *self = Calibration::new(project); }
+    pub fn set_project(&mut self, project: Project) {
+        // a guide in progress carries on with the new project (its first step may be to open one)
+        let guide = self.guide.take();
+        *self = Calibration::new(project);
+        self.guide = guide;
+    }
 
     /// Replace the project with an imported PEtab problem, and show what did not map cleanly.
     pub fn set_imported(&mut self, imported: calib_core::petab::Imported) {
-        *self = Calibration::new(imported.project);
+        self.set_project(imported.project);
         self.rev += 1; // an import is unsaved work
         if !imported.notes.is_empty() { self.notes = Some(("Imported from PEtab".into(), imported.notes)); }
     }
@@ -208,6 +216,13 @@ impl Calibration {
             ui.add_space(4.0);
         });
         let mut changed = false;
+        let mut host_cmd = None;
+        if let Some(g) = &self.guide {
+            let seen = self.seen(ok);
+            let (act, close) = g.show(ui, &seen);
+            if close { self.guide = None; }
+            if let Some(a) = act { (changed, host_cmd) = self.guide_act(a); }
+        }
         match self.mode {
             Mode::Setup => {
                 let compiled = self.compiled(ui.ctx());
@@ -238,6 +253,7 @@ impl Calibration {
         self.notes_window(ui.ctx());
         let mut cmds = self.commands(ok);
         cmds.extend(host.iter().cloned());
+        if host_cmd.is_some() { return host_cmd; }
         let chosen = self.palette.show(ui.ctx(), &cmds)?;
         if self.run_command(&chosen, ok) { return None; }
         Some(chosen)
@@ -253,13 +269,60 @@ impl Calibration {
         if !open { self.notes = None; }
     }
 
+    /// What a guide needs to know of the project and the screens.
+    fn seen(&self, ok: bool) -> guide::Seen {
+        let p = &self.project;
+        let second = p.alternatives.iter().any(|a| a.enabled && if a.is_variant() { !a.edits.is_empty() } else { a.model.trim() != p.model.trim() });
+        guide::Seen {
+            has_model: !p.model.trim().is_empty(), has_data: !p.datasets.is_empty(), setup_ok: ok && !p.datasets.is_empty(),
+            estimating: p.params.iter().any(|q| q.estimate), in_alternatives: self.mode == Mode::Alternatives,
+            alternatives: p.alternatives.len(), second, fitting: self.alt.running(), compared: self.alt.compared(self.rev),
+            choice_running: self.alt.choice_running(), choice_done: self.alt.choice_done(), report_saved: self.alt.report_saved(),
+        }
+    }
+
+    /// Do what a guide's button asked for. Returns whether the project changed, and a command for the host.
+    fn guide_act(&mut self, a: guide::Act) -> (bool, Option<String>) {
+        use guide::Act;
+        let next = |p: &Project| format!("Model {}", (b'B' + p.alternatives.len() as u8).min(b'Z') as char);
+        match a {
+            Act::Host(id) => return (false, Some(id.to_string())),
+            Act::Step(s) => { self.mode = Mode::Setup; self.setup.step = s; }
+            Act::Suggest => {
+                if let Ok(info) = &self.info {
+                    match calib_core::suggest_pick(&self.project, info) {
+                        Ok(s) => {
+                            for (id, _) in &s.picked { if let Some(p) = self.project.params.iter_mut().find(|p| &p.id == id) { p.estimate = true; } }
+                            return (true, None);
+                        }
+                        Err(e) => self.notes = Some(("Suggest".into(), vec![e])),
+                    }
+                }
+            }
+            Act::OpenAlternatives => self.mode = Mode::Alternatives,
+            Act::AddVariant | Act::AddOwn => {
+                let name = next(&self.project);
+                let alt = if matches!(a, Act::AddVariant) { calib_core::Alternative::variant(&name) } else { calib_core::Alternative::own_model(&name, &self.project.model) };
+                self.project.alternatives.push(alt);
+                self.alt.select(self.project.alternatives.len() - 1);
+                self.mode = Mode::Alternatives;
+                return (true, None);
+            }
+            Act::FitAll => { self.mode = Mode::Alternatives; self.alt.pending = Some(alternatives::AltAction::FitAll); }
+            Act::Choice => { self.mode = Mode::Alternatives; self.alt.pending = Some(alternatives::AltAction::Choice); }
+            Act::Report => { self.mode = Mode::Alternatives; self.alt.pending = Some(alternatives::AltAction::Report); }
+        }
+        (false, None)
+    }
+
     /// The screens' own commands for the palette: (id, label).
     fn commands(&self, ok: bool) -> Vec<(String, String)> {
-        let mut v: Vec<(&str, &str)> = vec![
+        let mut v: Vec<(&str, &str)> = guide::GuideKind::ALL.iter().map(|k| (k.id(), k.label())).collect();
+        v.extend([
             ("calib:model", "Setup: Load model"), ("calib:data", "Setup: Load data"), ("calib:connect", "Setup: Connect data to model"),
             ("calib:petab", "PEtab view: the problem as built"),
             ("calib:alt", "Alternatives: compare other models with this one"),
-        ];
+        ]);
         if ok {
             v.extend([("calib:fit", "Fit workspace"), ("calib:run", "Fit: Run"), ("calib:stop", "Fit: Stop"), ("calib:suggest", "Fit: Suggest parameters to estimate"),
                       ("calib:profiles", "Uncertainty: Check with profiles"), ("calib:bootstrap", "Uncertainty: Run the bootstrap"),
@@ -279,6 +342,7 @@ impl Calibration {
             "calib:connect" => step(self, Step::Connect),
             "calib:petab" => self.mode = Mode::Petab,
             "calib:alt" => self.mode = Mode::Alternatives,
+            g if guide::GuideKind::from_id(g).is_some() => self.guide = guide::GuideKind::from_id(g).map(guide::Guide::new),
             "calib:fit" => if ok { self.mode = Mode::Fit },
             "calib:run" => fit(self, FitAction::Run),
             "calib:stop" => fit(self, FitAction::Stop),

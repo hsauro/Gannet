@@ -67,15 +67,34 @@ pub struct AltScreen {
     search_msg: Option<String>,
     /// The selected alternative as a project, for the revision and selection it was built at.
     preview: Option<(u64, usize, Result<AltProject, String>)>,
+    /// Asked for from outside the screen (the guide): done at the start of the next frame.
+    pub(crate) pending: Option<AltAction>,
 }
+
+/// What the guide can ask the Alternatives screen to do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AltAction { FitAll, Choice, Report }
 
 impl AltScreen {
     pub fn running(&self) -> bool { self.running.is_some() || !self.queue.is_empty() }
+    /// Fit all has finished for this revision and compared the models.
+    pub(crate) fn compared(&self, rev: u64) -> bool { matches!(self.comparison, Some(Ok(_))) && self.fitted_rev == rev && !self.running() }
+    pub(crate) fn choice_done(&self) -> bool { matches!(self.choice, Some(Ok(_))) }
+    pub(crate) fn choice_running(&self) -> bool { self.choice_task.is_some() }
+    pub(crate) fn report_saved(&self) -> bool { self.report_msg.as_deref().is_some_and(|m| m.starts_with("Saved")) }
+    /// Show alternative `k` (0-based) in the middle column.
+    pub(crate) fn select(&mut self, k: usize) { (self.sel, self.search_view) = (k + 1, false); }
 
     /// Returns true if the project changed.
     pub fn show(&mut self, ui: &mut egui::Ui, project: &mut Project, info: &ModelInfo, main: Option<Result<Arc<Compiled>, String>>, rev: u64) -> bool {
         if self.starts == 0 { self.starts = 5; }
         self.poll(ui.ctx());
+        match self.pending.take() {
+            Some(AltAction::FitAll) if !self.running() => self.fit_all(ui.ctx(), project, info, &main, rev),
+            Some(AltAction::Choice) if self.done.len() >= 2 && self.choice_task.is_none() => self.start_choice(ui.ctx()),
+            Some(AltAction::Report) if self.comparison.is_some() => self.report_pending = true,
+            _ => {}
+        }
         if std::mem::take(&mut self.report_pending) { self.save_report(project); }
         if let Some(t) = &mut self.choice_task {
             match t.take() {
@@ -302,10 +321,7 @@ impl AltScreen {
                 let label = if matches!(self.choice, Some(Ok(_))) { "Bootstrap the choice again" } else { "Bootstrap the choice" };
                 if ui.add(Button::new(label).size(ButtonSize::Small).outline())
                     .on_hover_text("Resample the data points (with replacement), refit every model to the same resample from its best fit, and count which model has the lowest AICc each time").clicked() {
-                    let models: Vec<(String, Arc<Compiled>, Vec<f64>)> = self.done.iter().map(|d| (d.name.clone(), d.compiled.clone(), d.summary.theta.clone())).collect();
-                    let (n, seed, threads, wake) = (self.choice_n, self.seed, self.settings.threads, ui.ctx().clone());
-                    self.choice_task = Some(calib_core::Task::spawn(move |cb| calib_core::bootstrap_choice(&models, n, seed, threads, cb), move || wake.request_repaint()));
-                    self.choice = None;
+                    self.start_choice(ui.ctx());
                 }
             }
         });
@@ -585,6 +601,15 @@ impl AltScreen {
 
     /// Write the comparison report of the current fits (with the bootstrap of the choice and the ensemble
     /// prediction when they were made).
+    /// Start the bootstrap of the model choice over the fitted models.
+    fn start_choice(&mut self, ctx: &egui::Context) {
+        if self.choice_n == 0 { self.choice_n = 200; }
+        let models: Vec<(String, Arc<Compiled>, Vec<f64>)> = self.done.iter().map(|d| (d.name.clone(), d.compiled.clone(), d.summary.theta.clone())).collect();
+        let (n, seed, threads, wake) = (self.choice_n, self.seed, self.settings.threads, ctx.clone());
+        self.choice_task = Some(calib_core::Task::spawn(move |cb| calib_core::bootstrap_choice(&models, n, seed, threads, cb), move || wake.request_repaint()));
+        self.choice = None;
+    }
+
     fn save_report(&mut self, project: &Project) {
         let Some(Ok(cmp)) = &self.comparison else { return };
         let Some(path) = rfd::FileDialog::new().add_filter("HTML", &["html"]).set_file_name("model-comparison.html").save_file() else { return };
