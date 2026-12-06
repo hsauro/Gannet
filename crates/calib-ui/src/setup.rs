@@ -1,4 +1,4 @@
-//! Setup: a rail with three steps (Model, Data, Connect data to model), each with a status, and the selected
+//! Setup: a rail with three steps (Load model, Load data, Connect data to model), each with a status, and the selected
 //! step's screen. What the Connect step shows grows with the data: column lines always; conditions from two data
 //! sets on; input, group and start/read-out lines when the data have inputs or groups.
 
@@ -32,7 +32,8 @@ impl Default for Setup {
     }
 }
 
-const STEPS: [(Step, &str); 3] = [(Step::Model, "1  Model"), (Step::Data, "2  Data"), (Step::Connect, "3  Connect data to model")];
+// the steps named by what to do in them, so a newcomer sees where to begin
+const STEPS: [(Step, &str); 3] = [(Step::Model, "1  Load model"), (Step::Data, "2  Load data"), (Step::Connect, "3  Connect data to model")];
 
 /// What Setup needs besides the project.
 pub struct SetupCtx<'a> {
@@ -97,9 +98,10 @@ impl Setup {
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Model");
+                ui.heading("Load model");
                 ui.add_space(12.0);
-                if ui.add(Button::new("Open Antimony file...").size(ButtonSize::Small).outline()).clicked() {
+                // the first thing to press on an empty start screen: filled, as Import file... is on Load data
+                if ui.add(Button::new("Open Antimony file...").size(ButtonSize::Small)).clicked() {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Antimony", &["ant", "txt", "antimony"]).pick_file() {
                         match std::fs::read_to_string(&path) {
                             Ok(t) => { project.model = t; changed = true; }
@@ -107,13 +109,13 @@ impl Setup {
                         }
                     }
                 }
-                // the way to alternative models: quiet, for those who want it
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // the way to alternative models: quiet, for those who want it, and only once there is a model
+                if info.is_ok() { ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Link::new(egui::RichText::new("Compare with other models...").small()))
                         .on_hover_text("Fit other models (variants of this one, or rival mechanisms) to the same data and compare them").clicked() {
                         self.open_alternatives = true;
                     }
-                });
+                }); }
             });
             if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); }
             ui.add_space(4.0);
@@ -178,7 +180,7 @@ impl Setup {
         let species = info.as_ref().map(|i| i.species_ids()).unwrap_or_default();
         let params = info.as_ref().map(|i| i.param_ids()).unwrap_or_default();
         ui.horizontal(|ui| {
-            ui.heading("Data");
+            ui.heading("Load data");
             ui.add_space(12.0);
             if ui.add(Button::new("Import file...").size(ButtonSize::Small)).clicked() {
                 if let Some(path) = rfd::FileDialog::new().add_filter("Data table", &["csv", "tsv", "txt", "dat"]).pick_file() {
