@@ -733,6 +733,9 @@ impl Compiled {
     /// The start values on the parameter scales (the first start of a fit).
     pub fn start_theta(&self) -> Vec<f64> { self.problem.nominal() }
 
+    /// The series of each measurement, in the order of the measurements.
+    pub fn measurement_series(&self) -> impl Iterator<Item = &Series> + '_ { self.meas_series.iter().map(|&s| &self.series[s]) }
+
     pub fn axis(&self, dataset: usize) -> Axis { self.axes.get(&dataset).cloned().unwrap_or(Axis { label: "time".into(), log: false }) }
 
     /// Model curves of data set `dataset` at theta: (model quantity, run label, points).

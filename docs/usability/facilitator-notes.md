@@ -25,8 +25,8 @@ All receptor data were simulated with kon = 2, Km = 5, koff = 0.5; the decay dat
 | 5 Blots | Set L = 10; band is Rp "times a scale factor", Scale "one scale factor per blot"; tick kon | kon = 1.74; scale blot1 = 894, blot2 = 1456 (blot 2 is 1.6 times brighter) |
 | 6 Washout | Set L = 10; "Something changes during the run": at time 6, L becomes 0 | kon = 1.93, koff = 0.48 |
 | 7 Serum | Set L = 20; "Before each run, the system is at rest under other conditions": L = 0.5 | kon = 1.86, koff = 0.49 |
-| 8 High doses | Tick kon and Km | kon = 1.98 well determined; Km = 3.5, poorly determined: the data cannot fix Km, tell the colleague to keep the measured value or measure at low doses |
-| 9 PEtab | File, Export PEtab; File, New; File, Import PEtab; Run | the same values as task 2 |
+| 8 High doses | Tick kon and Km | kon = 1.98 well determined; Km = 3.5, poorly determined (0.2 to 63). With "Check with profiles": "upper limit only", Km below about 15 but any smaller value fits as well. Tell the colleague: the data cannot fix Km; keep the measured value, or measure at low doses |
+| 9 PEtab | File, Export PEtab (pick a folder); File, New (Don't save); File, Import PEtab (problem.yaml); Run | the same values as task 2 (checked: identical to the last digit), and the same data sets and column, named as before (a data set name loses its punctuation: "Time course, L = 10" comes back as "Time course L 10") |
 
 ## What to watch for
 
@@ -42,6 +42,11 @@ All receptor data were simulated with kon = 2, Km = 5, koff = 0.5; the decay dat
 - Task 6: is "Something changes during the run" found?
 - Task 7: is "at rest under other conditions" found and understood?
 - Task 8: do they read "poorly determined" as "the data cannot tell"? Do they look at the profiles?
+
+## Between tasks
+
+File, New asks "Save changes?" when the project has unsaved work (it will, after every task). Tell participants
+before they start: Save for task 1 (it asks them to), Don't save after the others.
 
 ## Walkthrough before the sessions (2026-12-05)
 
@@ -83,3 +88,19 @@ The six minor items left after the walkthrough were fixed next:
 16. The Conditions line lists only the conditions (the grouping has its own line).
 17. The error of a scaled column or an expression is named after the column ("error of band").
 18. An unfinished condition row is an amber note and is left out, so the preview keeps drawing meanwhile.
+
+## Walkthrough of tasks 4, 7, 8 and 9 (2026-12-05, after the fixes above)
+
+All four can be done on the screens and give the expected answers (above). What to watch for:
+
+- Task 4: the "model stays at 0" warning over the preview leads to Conditions for each lab; L = 10 has to be set
+  twice, and lab B then reads "same as task4_lab_A". After the fit the error share reads 50% / 50%: correct, as
+  each lab has its own error level, but it may be read as "both labs count equally". Note how they read it.
+- Task 7: with no condition set, the "Before each run" line is not shown; it appears once L = 20 is set, with
+  "is at rest under other conditions (for example serum-starved)" among its choices. The model curve starting at 0
+  under a first data point of 0.27 is the visible hint; does the participant connect the two?
+- Task 8: see the answer above; "poorly determined" changes to "upper limit only" once profiles are checked.
+- Task 9: the round trip keeps every value, but not the names: the data sets come back as "L dose response, steady
+  state" and "c5", the column as "obs_Rp__sd", and the header counts 2 measured quantities instead of 1. The export
+  did not write PEtab's optional names (observableName, datasetId). Fixed: the export writes them and the import
+  reads them, so the data sets, columns and the count of measured quantities come back as they were.

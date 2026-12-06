@@ -80,7 +80,8 @@ impl Calibration {
     pub fn export_petab(&mut self, dir: &std::path::Path) -> Result<Vec<String>, String> {
         let info = self.info.as_ref().map_err(|e| format!("The model has errors: {e}"))?.clone();
         let c = calib_core::compile(&self.project, &info)?;
-        calib_core::petab::export(&c, dir)
+        let names: Vec<String> = self.project.datasets.iter().map(|d| d.name.clone()).collect();
+        calib_core::petab::export(&c, &names, dir)
     }
     pub fn is_dirty(&self) -> bool { self.rev != self.saved_rev }
     pub fn mark_saved(&mut self) { self.saved_rev = self.rev; }

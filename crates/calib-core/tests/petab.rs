@@ -28,7 +28,8 @@ fn round_trip(p: &Project, tag: &str) -> (Project, Vec<String>) {
     let info = ModelInfo::from_antimony(&p.model).unwrap();
     let c = compile(p, &info).unwrap();
     let dir = std::env::temp_dir().join(format!("calib_petab_{tag}_{}", std::process::id()));
-    export(&c, &dir).unwrap();
+    let names: Vec<String> = p.datasets.iter().map(|d| d.name.clone()).collect();
+    export(&c, &names, &dir).unwrap();
     let back = import(&dir.join("problem.yaml")).unwrap_or_else(|e| panic!("import: {e}"));
     let _ = std::fs::remove_dir_all(&dir);
     (back.project, back.notes)
@@ -67,6 +68,14 @@ fn dose_response_round_trip() {
     assert_eq!((l.sets.as_str(), l.values.iter().flatten().count()), ("L", 7));
     assert_eq!(dr.start, calib_core::StartChoice::AtRestBaseline);
     assert!(q.datasets.iter().flat_map(|d| d.measured()).any(|c| c.noise == NoiseChoice::FromColumn));
+    // the names come back (datasetId, observableName): the data sets' (in identifier form) and the column's
+    let mut names: Vec<&str> = q.datasets.iter().map(|d| d.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, vec!["Dose response", "Time course L 10"]);
+    let mut cols: Vec<&str> = q.datasets.iter().flat_map(|d| d.measured().map(|c| c.name.as_str())).collect();
+    cols.dedup();
+    assert_eq!(cols, vec!["Rp"], "one measured quantity, named as before");
+    assert_eq!(dr.columns.iter().find(|c| c.role == calib_core::Role::Error { of: "Rp".into() }).map(|c| c.name.as_str()), Some("Rp_sd"));
     let (c1, s1) = fit(&p);
     let (c2, s2) = fit(&q);
     assert_eq!(c1.def.measurements.len(), c2.def.measurements.len(), "notes: {notes:?}");
@@ -462,7 +471,7 @@ fn petab_v2_prior_kinds_are_kept() {
     assert!((e0.nllh - e1.nllh).abs() < 1e-9 * (1.0 + e0.nllh.abs()), "{} vs {}", e0.nllh, e1.nllh);
     // PEtab v1 has no name for it: the export leaves it out and says so
     let dir2 = std::env::temp_dir().join(format!("calib_petab_v2p_out_{}", std::process::id()));
-    let notes = calib_core::petab::export(&c, &dir2).unwrap();
+    let notes = calib_core::petab::export(&c, &[], &dir2).unwrap();
     let _ = std::fs::remove_dir_all(&dir2);
     assert!(notes.iter().any(|n| n.contains("cauchy")), "{notes:?}");
 }

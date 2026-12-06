@@ -25,7 +25,31 @@ fn fmt(x: f64) -> String { if x.is_infinite() { if x > 0.0 { "inf".into() } else
 fn scale_name(s: Scale) -> &'static str { match s { Scale::Lin => "lin", Scale::Log => "log", Scale::Log10 => "log10" } }
 
 /// The tables of a problem: (file name, contents). `problem.yaml` names the others.
-pub fn tables(def: &ProblemDef) -> Vec<(String, String)> {
+pub fn tables(def: &ProblemDef) -> Vec<(String, String)> { tables_named(def, &Names::default()) }
+
+/// PEtab's optional names: an observable's name (the column it comes from) and each measurement's data set.
+#[derive(Clone, Debug, Default)]
+pub struct Names {
+    /// observableId -> observableName.
+    pub observables: HashMap<String, String>,
+    /// The datasetId of each measurement, in the order of the measurements (empty: none written).
+    pub datasets: Vec<String>,
+}
+
+/// A data set's name as a PEtab datasetId (letters, digits and _): "Time course, L = 10" -> "Time_course_L_10".
+pub fn dataset_id(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let mut out = String::new();
+    for c in s.chars() { if !(c == '_' && out.ends_with('_')) { out.push(c); } }
+    let out = out.trim_matches('_').to_string();
+    if out.is_empty() || out.chars().next().is_some_and(|c| c.is_ascii_digit()) { format!("d_{out}") } else { out }
+}
+
+/// A datasetId read back as a name: "Time_course_L_10" -> "Time course L 10".
+fn dataset_name(id: &str) -> String { id.replace('_', " ").trim().to_string() }
+
+/// The PEtab tables of a problem, with the optional names where given.
+pub fn tables_named(def: &ProblemDef, names: &Names) -> Vec<(String, String)> {
     let mut out = vec![("model.xml".to_string(), def.sbml.clone())];
 
     // priors: PEtab v1's objectivePriorType and objectivePriorParameters, only when some parameter has one
@@ -56,17 +80,22 @@ pub fn tables(def: &ProblemDef) -> Vec<(String, String)> {
     }
     out.push(("conditions.tsv".into(), t));
 
-    let mut t = String::from("observableId\tobservableFormula\tobservableTransformation\tnoiseFormula\tnoiseDistribution\n");
+    let named = !names.observables.is_empty();
+    let mut t = format!("observableId{}\tobservableFormula\tobservableTransformation\tnoiseFormula\tnoiseDistribution\n", if named { "\tobservableName" } else { "" });
     for o in &def.observables {
         let dist = match o.noise { roadrunner_nitro::fit::Noise::Normal => "normal", roadrunner_nitro::fit::Noise::Laplace => "laplace" };
-        t += &format!("{}\t{}\t{}\t{}\t{dist}\n", o.id, o.formula, scale_name(o.transform), o.noise_formula);
+        let name = if named { format!("\t{}", names.observables.get(&o.id).map_or("", String::as_str)) } else { String::new() };
+        t += &format!("{}{name}\t{}\t{}\t{}\t{dist}\n", o.id, o.formula, scale_name(o.transform), o.noise_formula);
     }
     out.push(("observables.tsv".into(), t));
 
-    let mut t = String::from("observableId\tpreequilibrationConditionId\tsimulationConditionId\tmeasurement\ttime\tobservableParameters\tnoiseParameters\n");
+    let with_ds = !names.datasets.is_empty() && names.datasets.len() == def.measurements.len();
+    let mut t = format!("observableId\tpreequilibrationConditionId\tsimulationConditionId\tmeasurement\ttime\tobservableParameters\tnoiseParameters{}\n",
+                        if with_ds { "\tdatasetId" } else { "" });
     let join = |v: &[Value]| v.iter().map(cell).collect::<Vec<_>>().join(";");
-    for m in &def.measurements {
-        t += &format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", m.observable, m.preeq_condition, m.condition, fmt(m.value), fmt(m.time),
+    for (k, m) in def.measurements.iter().enumerate() {
+        let ds = if with_ds { format!("\t{}", names.datasets[k]) } else { String::new() };
+        t += &format!("{}\t{}\t{}\t{}\t{}\t{}\t{}{ds}\n", m.observable, m.preeq_condition, m.condition, fmt(m.value), fmt(m.time),
                       join(&m.observable_parameters), join(&m.noise_parameters));
     }
     out.push(("measurements.tsv".into(), t));
@@ -76,10 +105,21 @@ pub fn tables(def: &ProblemDef) -> Vec<(String, String)> {
     out
 }
 
-/// Write the problem as built into `dir` as PEtab v1. Returns notes on what PEtab v1 cannot hold.
-pub fn export(c: &Compiled, dir: &Path) -> Result<Vec<String>, String> {
+/// The names the screens give the problem's observables (their columns) and measurements (their data sets).
+pub fn names_of(c: &Compiled, dataset_names: &[String]) -> Names {
+    let mut n = Names::default();
+    for (m, s) in c.def.measurements.iter().zip(c.measurement_series()) {
+        n.observables.entry(m.observable.clone()).or_insert_with(|| s.column.clone());
+        n.datasets.push(dataset_id(dataset_names.get(s.dataset).map_or("data", String::as_str)));
+    }
+    n
+}
+
+/// Write the problem as built into `dir` as PEtab v1, with the data sets' and columns' names (PEtab's datasetId
+/// and observableName). Returns notes on what PEtab v1 cannot hold.
+pub fn export(c: &Compiled, dataset_names: &[String], dir: &Path) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for (name, text) in tables(&c.def) {
+    for (name, text) in tables_named(&c.def, &names_of(c, dataset_names)) {
         std::fs::write(dir.join(&name), text).map_err(|e| format!("{name}: {e}"))?;
     }
     let mut notes = vec![];
@@ -104,7 +144,54 @@ pub struct Imported {
 pub fn import(yaml: &Path) -> Result<Imported, String> {
     let def = roadrunner_nitro::fit::petab::load(yaml)?;
     let name: String = yaml.file_stem().map_or("PEtab".into(), |s| s.to_string_lossy().to_string());
-    import_def(&def, &name)
+    let names = read_names(yaml, def.measurements.len());
+    import_def_named(&def, &name, &names)
+}
+
+/// The files a PEtab YAML lists under `key` ("observable_files: [a.tsv]" or a list of "- a.tsv" lines).
+fn yaml_files(text: &str, key: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut lines = text.lines().skip_while(|l| !l.trim_start().trim_start_matches("- ").starts_with(&format!("{key}:")));
+    let Some(first) = lines.next() else { return out };
+    let rest = first.split_once(':').map_or("", |x| x.1).trim();
+    let clean = |s: &str| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+    if let Some(inner) = rest.strip_prefix('[') {
+        out.extend(inner.trim_end_matches(']').split(',').map(clean).filter(|s| !s.is_empty()));
+    } else if !rest.is_empty() {
+        out.push(clean(rest));
+    } else {
+        for l in lines { match l.trim().strip_prefix("- ") { Some(f) if !f.contains(':') => out.push(clean(f)), _ => break } }
+    }
+    out
+}
+
+/// PEtab's optional observableName and datasetId columns, which the engine's loader does not keep. The data set
+/// ids are used only when there is one per measurement the engine read.
+fn read_names(yaml: &Path, n_measurements: usize) -> Names {
+    let mut n = Names::default();
+    let Ok(text) = std::fs::read_to_string(yaml) else { return n };
+    let dir = yaml.parent().unwrap_or(Path::new("."));
+    let table = |f: &str| -> Option<(Vec<String>, Vec<Vec<String>>)> {
+        let t = std::fs::read_to_string(dir.join(f)).ok()?;
+        let mut rows = t.lines().filter(|l| !l.trim().is_empty());
+        let head: Vec<String> = rows.next()?.split('\t').map(|s| s.trim().to_string()).collect();
+        Some((head, rows.map(|l| l.split('\t').map(|s| s.trim().to_string()).collect()).collect()))
+    };
+    for f in yaml_files(&text, "observable_files") {
+        let Some((head, rows)) = table(&f) else { continue };
+        let (Some(i), Some(j)) = (head.iter().position(|h| h == "observableId"), head.iter().position(|h| h == "observableName")) else { continue };
+        for r in rows {
+            if let (Some(id), Some(name)) = (r.get(i), r.get(j)) { if !name.is_empty() { n.observables.insert(id.clone(), name.clone()); } }
+        }
+    }
+    let mut ds = vec![];
+    for f in yaml_files(&text, "measurement_files") {
+        let Some((head, rows)) = table(&f) else { continue };
+        let j = head.iter().position(|h| h == "datasetId");
+        ds.extend(rows.iter().map(|r| j.and_then(|j| r.get(j)).cloned().unwrap_or_default()));
+    }
+    if ds.len() == n_measurements && ds.iter().all(|d| !d.is_empty()) { n.datasets = ds; }
+    n
 }
 
 /// What one observable becomes in a Measured column.
@@ -311,8 +398,16 @@ fn take_periods(sbml: &str) -> (HashMap<usize, Vec<PeriodChange>>, String) {
     (out, sbml_io::write(&doc))
 }
 
-pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
+pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> { import_def_named(def, name, &Names::default()) }
+
+/// Import a problem with PEtab's optional names: data sets named by their datasetId, columns by their
+/// observableName (each where it is unambiguous).
+pub fn import_def_named(def: &ProblemDef, name: &str, names: &Names) -> Result<Imported, String> {
     let mut notes: Vec<String> = vec![];
+    // each measurement's datasetId, by its place in the problem
+    let ds_of: HashMap<*const Measurement, &str> = if names.datasets.len() == def.measurements.len() {
+        def.measurements.iter().zip(&names.datasets).map(|(m, d)| (m as *const Measurement, d.as_str())).collect()
+    } else { HashMap::new() };
     // PEtab v2 periods after the first: changes during runs, out of the model
     let (periods, model) = take_periods(&def.sbml);
     let info = ModelInfo::from_antimony(&model).map_err(|e| format!("The PEtab model could not be read: {e}"))?;
@@ -347,7 +442,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
     let units = regroup(&groups, &cond, &info);
     let empty: Vec<(String, Value)> = vec![];
     let several_kinds = |c: &str, p: &str| groups.iter().filter(|g| g.0 .0 == c && g.0 .1 == p).count() > 1;
-    let mut names: Vec<String> = vec![];
+    let mut dnames: Vec<String> = vec![];
     for u in &units {
         let ((c, pre, ss), _) = &groups[u.members[0].0];
         let input = u.input.as_deref();
@@ -358,13 +453,24 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             Some(t) => format!("time courses by {t}"),
             None => { let mut n = if pre.is_empty() { c.clone() } else { format!("{c} after {pre}") }; if *ss && several_kinds(c, pre) { n += ", steady state"; } n }
         };
-        while names.contains(&dname) { dname += " (2)"; }
-        names.push(dname.clone());
         // every member's measurements, with its input value
         let ms: Vec<(Option<f64>, &Measurement)> = u.members.iter().flat_map(|(g, dose)| groups[*g].1.iter().map(move |m| (*dose, *m))).collect();
+        // the name the export gave it, when all its measurements carry the same one
+        let ids: Vec<&str> = ms.iter().filter_map(|(_, m)| ds_of.get(&(*m as *const Measurement)).copied()).collect();
+        if ids.len() == ms.len() && ids.windows(2).all(|w| w[0] == w[1]) && !ids.is_empty() { dname = dataset_name(ids[0]); }
+        while dnames.contains(&dname) { dname += " (2)"; }
+        dnames.push(dname.clone());
         // observables in order of appearance
         let mut obs: Vec<&str> = vec![];
         for (_, m) in &ms { if !obs.contains(&m.observable.as_str()) { obs.push(&m.observable); } }
+        // each observable's column name: its observableName where no other observable here has the same one
+        let reserved: Vec<&str> = u.input.iter().map(String::as_str).chain(["time", "scale"]).collect();
+        let cname = |o: &str| -> String {
+            match names.observables.get(o) {
+                Some(n) if !reserved.contains(&n.as_str()) && obs.iter().filter(|p| names.observables.get(**p) == Some(n)).count() == 1 => n.clone(),
+                _ => o.to_string(),
+            }
+        };
         // observables whose scale (its parameters) differs between measurements: a Group column names each
         // measurement's scale (the PEtab parameter), and the column gets one scale factor per group
         let par_key = |m: &Measurement| m.observable_parameters.iter().map(|v| match v { Value::Par(p) => p.clone(), Value::Num(x) => format!("{x}"), Value::Expr(e) => e.clone() }).collect::<Vec<_>>();
@@ -412,7 +518,8 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
             let od = def.observables.iter().find(|x| x.id == *o).ok_or(format!("observable {o} is not in the observable table"))?;
             let first = ms.iter().find(|m| m.observable == *o).unwrap();
             let map = map_observable(o, &od.formula, &first.observable_parameters, &species, &mut notes);
-            let mut col = mk(o.to_string(), Role::Measured, rows.iter().map(|r| r.3.get(o).map(|v| v.0)).collect());
+            let cn = cname(o);
+            let mut col = mk(cn.clone(), Role::Measured, rows.iter().map(|r| r.3.get(o).map(|v| v.0)).collect());
             // one scale factor per group: each group's PEtab parameters carried onto its own
             if varying.contains(o) && matches!(map.measure, Measure::Scaled | Measure::ScaledWithBackground) {
                 col.scale_per_group = true;
@@ -420,7 +527,7 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
                 for m in ms.iter().filter(|m| m.observable == *o) {
                     let g = group_of(m);
                     if seen.contains(&g) { continue; }
-                    let (sid, bid) = scale_group_ids(o, &dname, &g);
+                    let (sid, bid) = scale_group_ids(&cn, &dname, &g);
                     if let Some(Value::Par(p)) = m.observable_parameters.first() { carry.push((sid, p.clone())); }
                     if let Some(Value::Par(p)) = m.observable_parameters.get(1) { carry.push((bid, p.clone())); }
                     seen.push(g);
@@ -441,9 +548,9 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
                 col.noise = NoiseChoice::FromColumn;
                 let sd: Vec<Option<f64>> = rows.iter().map(|r| r.3.get(o).map(|v| v.1.or(constant).unwrap_or(f64::NAN)).filter(|x| x.is_finite())).collect();
                 cols.push(col);
-                cols.push(mk(format!("{o}_sd"), Role::Error { of: o.to_string() }, sd));
-                if let Some(p) = &map.scale_par { carry.push((scale_ids(o, &dname, false).0, p.clone())); }
-                if let Some(p) = &map.bg_par { carry.push((scale_ids(o, &dname, false).1, p.clone())); }
+                cols.push(mk(format!("{cn}_sd"), Role::Error { of: cn.clone() }, sd));
+                if let Some(p) = &map.scale_par { carry.push((scale_ids(&cn, &dname, false).0, p.clone())); }
+                if let Some(p) = &map.bg_par { carry.push((scale_ids(&cn, &dname, false).1, p.clone())); }
                 continue;
             } else if pdef.get(nf.as_str()).is_some_and(|p| p.estimate) || (nf == format!("noiseParameter1_{o}") && matches!(first_np, Some(Value::Par(_)))) {
                 col.noise = NoiseChoice::Constant;
@@ -476,8 +583,8 @@ pub fn import_def(def: &ProblemDef, name: &str) -> Result<Imported, String> {
                     }
                 }
             }
-            if let Some(p) = &map.scale_par { carry.push((scale_ids(o, &dname, false).0, p.clone())); }
-            if let Some(p) = &map.bg_par { carry.push((scale_ids(o, &dname, false).1, p.clone())); }
+            if let Some(p) = &map.scale_par { carry.push((scale_ids(&cn, &dname, false).0, p.clone())); }
+            if let Some(p) = &map.bg_par { carry.push((scale_ids(&cn, &dname, false).1, p.clone())); }
             if let Some(e) = err {
                 let key = if col.measure == Measure::Expression { col.expr.clone() } else { col.target.clone() };
                 err_ids.push((project.datasets.len(), col.name.clone(), key, e));
