@@ -36,8 +36,32 @@ enum Pending { Close, Command(String) }
 
 impl Default for App {
     fn default() -> Self {
-        App { calib: calib_ui::Calibration::default(), path: None, theme: 0, message: None, title: String::new(), confirm: None, closing: false }
+        let theme = load_theme().unwrap_or(0);
+        App { calib: calib_ui::Calibration::default(), path: None, theme, message: None, title: String::new(), confirm: None, closing: false }
     }
+}
+
+/// The standalone app's own settings file (only the theme): in the user's settings folder, so it outlives the
+/// project and the session. None where no such folder is known.
+fn settings_file() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" })))?;
+    Some(base.join("ModelCalibration").join("settings.txt"))
+}
+
+/// The theme chosen last time, by name.
+fn load_theme() -> Option<usize> {
+    let text = std::fs::read_to_string(settings_file()?).ok()?;
+    let name = text.lines().find_map(|l| l.strip_prefix("theme="))?.trim().to_string();
+    THEMES.iter().position(|(n, _)| *n == name)
+}
+
+/// Remember the theme for next time (quietly: a failure only means the default theme next time).
+fn save_theme(k: usize) {
+    let Some(path) = settings_file() else { return };
+    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+    let _ = std::fs::write(path, format!("theme={}\n", THEMES[k.min(THEMES.len() - 1)].0));
 }
 
 /// Commands that replace the project, and so would lose unsaved changes.
@@ -120,7 +144,7 @@ impl App {
             "ex1" => self.example(1),
             "import" => self.import_petab(),
             "export" => self.export_petab(),
-            t if t.starts_with("theme") => self.theme = t[5..].parse().unwrap_or(0),
+            t if t.starts_with("theme") => { self.theme = t[5..].parse().unwrap_or(0); save_theme(self.theme); }
             _ => {}
         }
     }
@@ -143,7 +167,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button(format!("Theme: {}", THEMES[self.theme].0), |ui| {
                     for (k, (name, _)) in THEMES.iter().enumerate() {
-                        if ui.radio(self.theme == k, *name).clicked() { self.theme = k; ui.close(); }
+                        if ui.radio(self.theme == k, *name).clicked() { self.theme = k; save_theme(k); ui.close(); }
                     }
                 });
             });
