@@ -15,6 +15,8 @@ impl GuideKind {
     pub(crate) fn label(self) -> &'static str { match self { GuideKind::CompareTwo => "I want to: compare two models of the same data" } }
     fn title(self) -> &'static str { match self { GuideKind::CompareTwo => "Compare two models" } }
     pub(crate) fn from_id(id: &str) -> Option<GuideKind> { Self::ALL.into_iter().find(|k| k.id() == id) }
+    /// The task in a few words, for menus and offers: the label without "I want to: ".
+    pub(crate) fn task(self) -> &'static str { self.label().trim_start_matches("I want to: ") }
 }
 
 /// What the guide sees of the project and the screens this frame.

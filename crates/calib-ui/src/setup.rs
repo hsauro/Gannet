@@ -13,6 +13,10 @@ pub struct Setup {
     pub(crate) step: Step,
     /// Set by the Model step's "Compare with other models..." link; the screens open Alternatives.
     pub(crate) open_alternatives: bool,
+    /// Set by an offer of a guide; the screens start it.
+    pub(crate) start_guide: Option<crate::guide::GuideKind>,
+    /// No offers of a guide: one is being followed, or the guides are turned off.
+    pub(crate) no_guide_offer: bool,
     /// Selected data set (Data and Connect).
     sel: usize,
     paste_open: bool,
@@ -27,7 +31,7 @@ pub struct Setup {
 
 impl Default for Setup {
     fn default() -> Self {
-        Setup { step: Step::Model, open_alternatives: false, sel: 0, paste_open: false, paste_text: String::new(), paste_name: "Pasted data".into(), message: None,
+        Setup { step: Step::Model, open_alternatives: false, start_guide: None, no_guide_offer: false, sel: 0, paste_open: false, paste_text: String::new(), paste_name: "Pasted data".into(), message: None,
                 sim_end: 10.0, sim: None, cond_open: vec![] }
     }
 }
@@ -111,6 +115,12 @@ impl Setup {
                 }
                 // the way to alternative models: quiet, for those who want it, and only once there is a model
                 if info.is_ok() { ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // before any alternative exists, the same way in with a guide
+                    if project.alternatives.is_empty() && !self.no_guide_offer
+                        && ui.add(egui::Link::new(egui::RichText::new("(step by step)").small()))
+                            .on_hover_text("Open the guide that walks you through comparing two models").clicked() {
+                        self.start_guide = Some(crate::guide::GuideKind::CompareTwo);
+                    }
                     if ui.add(egui::Link::new(egui::RichText::new("Compare with other models...").small()))
                         .on_hover_text("Fit other models (variants of this one, or rival mechanisms) to the same data and compare them").clicked() {
                         self.open_alternatives = true;
@@ -131,6 +141,13 @@ impl Setup {
             Err(_) if project.model.trim().is_empty() => {
                 ui.label("Write the model in Antimony on the left, or open an Antimony file.");
                 ui.weak("Or use File > Open example to see a complete project.");
+                if !self.no_guide_offer {
+                    ui.add_space(8.0);
+                    ui.weak("Or follow a guide, step by step:");
+                    for k in crate::guide::GuideKind::ALL {
+                        if ui.link(k.task()).clicked() { self.start_guide = Some(k); }
+                    }
+                }
                 return;
             }
             Err(e) => {

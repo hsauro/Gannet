@@ -49,6 +49,8 @@ pub struct Calibration {
     notes: Option<(String, Vec<String>)>,
     /// The "I want to..." guide being followed, if any.
     guide: Option<guide::Guide>,
+    /// The guides are offered (the "I want to..." button, the offers, the palette entries); the host's setting.
+    guides_on: bool,
 }
 
 impl Default for Calibration {
@@ -60,7 +62,7 @@ impl Calibration {
         let mut c = Calibration {
             project, rev: 1, saved_rev: 1, info: Err(String::new()), info_for: "\u{0}".into(), issues: vec![], auto_scales: vec![], issues_rev: 0,
             compiled: None, mode: Mode::Setup, setup: setup::Setup::default(), fit: fit::FitWorkspace::default(),
-            alt: alternatives::AltScreen::default(), palette: palette::Palette::default(), petab_tab: 0, notes: None, guide: None,
+            alt: alternatives::AltScreen::default(), palette: palette::Palette::default(), petab_tab: 0, notes: None, guide: None, guides_on: true,
         };
         c.refresh();
         c.saved_rev = c.rev;
@@ -72,10 +74,18 @@ impl Calibration {
     /// Replace the project (New, Open): all screens start afresh.
     pub fn set_project(&mut self, project: Project) {
         // a guide in progress carries on with the new project (its first step may be to open one)
-        let guide = self.guide.take();
+        let (guide, on) = (self.guide.take(), self.guides_on);
         *self = Calibration::new(project);
-        self.guide = guide;
+        (self.guide, self.guides_on) = (guide, on);
     }
+
+    /// Turn the guides on or off: off hides the "I want to..." button, the offers and the palette entries, and
+    /// closes a guide being followed.
+    pub fn set_guides(&mut self, on: bool) {
+        self.guides_on = on;
+        if !on { self.guide = None; }
+    }
+    pub fn guides_on(&self) -> bool { self.guides_on }
 
     /// Replace the project with an imported PEtab problem, and show what did not map cleanly.
     pub fn set_imported(&mut self, imported: calib_core::petab::Imported) {
@@ -169,6 +179,7 @@ impl Calibration {
         self.refresh();
         let ok = self.setup_ok();
         if !ok && self.mode == Mode::Fit { self.mode = Mode::Setup; }
+        let mut turn_off = false;
         egui::Panel::top("calib_mode_bar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -198,6 +209,21 @@ impl Calibration {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(elegance::Button::new("Commands (Ctrl+K)").size(elegance::ButtonSize::Small).outline()).clicked() { self.palette.toggle(); }
+                    // the guides, where everyone can see them: what the program can walk you through
+                    if self.guides_on { ui.menu_button("I want to...", |ui| {
+                        for k in guide::GuideKind::ALL {
+                            if ui.button(k.task()).on_hover_text("A guide strip walks you through it on the usual screens").clicked() {
+                                self.guide = Some(guide::Guide::new(k));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Search all commands (Ctrl+K)").clicked() { self.palette.toggle(); ui.close(); }
+                        if ui.button("Turn guides off").on_hover_text("Hide this button and the offers of guides; View > Show guides brings them back").clicked() {
+                            turn_off = true;
+                            ui.close();
+                        }
+                    }).response.on_hover_text("Guides that walk you through a task, step by step"); }
                     // alternative models: an expert step, shown here only once the project has some
                     if !self.project.alternatives.is_empty() || self.mode == Mode::Alternatives {
                         let label = if self.mode == Mode::Alternatives { "Close alternatives".to_string() } else { format!("Alternatives ({})", self.project.alternatives.len()) };
@@ -217,6 +243,9 @@ impl Calibration {
         });
         let mut changed = false;
         let mut host_cmd = None;
+        if turn_off { self.set_guides(false); host_cmd = Some("guides-off".to_string()); }
+        self.setup.no_guide_offer = self.guide.is_some() || !self.guides_on;
+        self.fit.no_guide_offer = self.setup.no_guide_offer || !self.project.alternatives.is_empty();
         if let Some(g) = &self.guide {
             let seen = self.seen(ok);
             let (act, close) = g.show(ui, &seen);
@@ -250,6 +279,10 @@ impl Calibration {
         }
         if changed { self.touch(); }
         if std::mem::take(&mut self.setup.open_alternatives) { self.mode = Mode::Alternatives; ui.ctx().request_repaint(); }
+        if let Some(k) = self.setup.start_guide.take().or_else(|| self.fit.start_guide.take()).filter(|_| self.guides_on) {
+            self.guide = Some(guide::Guide::new(k));
+            ui.ctx().request_repaint();
+        }
         self.notes_window(ui.ctx());
         let mut cmds = self.commands(ok);
         cmds.extend(host.iter().cloned());
@@ -317,7 +350,7 @@ impl Calibration {
 
     /// The screens' own commands for the palette: (id, label).
     fn commands(&self, ok: bool) -> Vec<(String, String)> {
-        let mut v: Vec<(&str, &str)> = guide::GuideKind::ALL.iter().map(|k| (k.id(), k.label())).collect();
+        let mut v: Vec<(&str, &str)> = if self.guides_on { guide::GuideKind::ALL.iter().map(|k| (k.id(), k.label())).collect() } else { vec![] };
         v.extend([
             ("calib:model", "Setup: Load model"), ("calib:data", "Setup: Load data"), ("calib:connect", "Setup: Connect data to model"),
             ("calib:petab", "PEtab view: the problem as built"),

@@ -97,6 +97,11 @@ pub struct FitWorkspace {
     run_queued: bool,
     /// Run although only measurement parameters (scale factors, backgrounds, errors) are ticked.
     run_anyway: bool,
+    /// Set by an offer of a guide; the screens start it.
+    pub(crate) start_guide: Option<crate::guide::GuideKind>,
+    /// A guide is being followed, the guides are turned off, or the project has alternatives already: the offer of
+    /// the guide is not shown.
+    pub(crate) no_guide_offer: bool,
     /// Setup's warnings, repeated on the Results tab: a user who goes straight from the data to Fit sees them too.
     setup_warnings: Vec<String>,
     /// The plot under the fit plot: residuals, profiles or bootstrap, and its options.
@@ -353,6 +358,14 @@ impl FitWorkspace {
         let what = if errs == 0 { format!("{k} estimated parameters") }
             else { format!("{} parameters and {errs} {} estimated", k - errs, if errs == 1 { "error level" } else { "error levels" }) };
         ui.weak(format!("{n} measurements, {what}, {:.1} s. More on the Statistics and Estimates tabs.", s.elapsed.as_secs_f64()));
+        // once there is a fit: a quiet offer of the next question, for those who have it
+        if r.rev == rev && !self.no_guide_offer {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Would a simpler or a different model do as well?");
+                if ui.link("Compare two models, step by step").clicked() { self.start_guide = Some(crate::guide::GuideKind::CompareTwo); }
+            });
+        }
         ui.add_space(6.0);
         self.correlation(ui);
     }

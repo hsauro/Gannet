@@ -37,7 +37,9 @@ enum Pending { Close, Command(String) }
 impl Default for App {
     fn default() -> Self {
         let theme = load_theme().unwrap_or(0);
-        App { calib: calib_ui::Calibration::default(), path: None, theme, message: None, title: String::new(), confirm: None, closing: false }
+        let mut calib = calib_ui::Calibration::default();
+        calib.set_guides(load_guides());
+        App { calib, path: None, theme, message: None, title: String::new(), confirm: None, closing: false }
     }
 }
 
@@ -52,16 +54,24 @@ fn settings_file() -> Option<PathBuf> {
 
 /// The theme chosen last time, by name.
 fn load_theme() -> Option<usize> {
-    let text = std::fs::read_to_string(settings_file()?).ok()?;
-    let name = text.lines().find_map(|l| l.strip_prefix("theme="))?.trim().to_string();
+    let name = setting("theme")?;
     THEMES.iter().position(|(n, _)| *n == name)
 }
 
-/// Remember the theme for next time (quietly: a failure only means the default theme next time).
-fn save_theme(k: usize) {
+/// One remembered setting (a "key=value" line of the settings file).
+fn setting(key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(settings_file()?).ok()?;
+    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(|v| v.trim().to_string()))
+}
+
+/// The guides are on unless turned off.
+fn load_guides() -> bool { setting("guides").is_none_or(|v| v != "off") }
+
+/// Remember the settings for next time (quietly: a failure only means the defaults next time).
+fn save_settings(theme: usize, guides: bool) {
     let Some(path) = settings_file() else { return };
     if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-    let _ = std::fs::write(path, format!("theme={}\n", THEMES[k.min(THEMES.len() - 1)].0));
+    let _ = std::fs::write(path, format!("theme={}\nguides={}\n", THEMES[theme.min(THEMES.len() - 1)].0, if guides { "on" } else { "off" }));
 }
 
 /// Commands that replace the project, and so would lose unsaved changes.
@@ -125,7 +135,14 @@ impl App {
             ("import", "File: Import PEtab..."), ("export", "File: Export PEtab..."),
         ].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         v.extend(THEMES.iter().enumerate().map(|(k, (n, _))| (format!("theme{k}"), format!("Theme: {n}"))));
+        v.push(("guides-toggle".into(), "View: Show or hide the guides (the I want to... button and its offers)".into()));
         v
+    }
+
+    /// Turn the guides on or off, and remember it.
+    fn set_guides(&mut self, on: bool) {
+        self.calib.set_guides(on);
+        save_settings(self.theme, on);
     }
 
     /// A command from the menu or the palette: asks first when it would lose unsaved changes.
@@ -144,7 +161,10 @@ impl App {
             "ex1" => self.example(1),
             "import" => self.import_petab(),
             "export" => self.export_petab(),
-            t if t.starts_with("theme") => { self.theme = t[5..].parse().unwrap_or(0); save_theme(self.theme); }
+            "guides-on" => self.set_guides(true),
+            "guides-off" => self.set_guides(false),
+            "guides-toggle" => self.set_guides(!self.calib.guides_on()),
+            t if t.starts_with("theme") => { self.theme = t[5..].parse().unwrap_or(0); save_settings(self.theme, self.calib.guides_on()); }
             _ => {}
         }
     }
@@ -163,11 +183,18 @@ impl App {
                 if ui.button("Import PEtab...").clicked() { ui.close(); self.request("import"); }
                 if ui.button("Export PEtab...").clicked() { ui.close(); self.request("export"); }
             });
+            ui.menu_button("View", |ui| {
+                let mut on = self.calib.guides_on();
+                if ui.checkbox(&mut on, "Show guides").on_hover_text("The I want to... button, and the offers of a guide on the screens").clicked() {
+                    self.set_guides(on);
+                    ui.close();
+                }
+            });
             if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button(format!("Theme: {}", THEMES[self.theme].0), |ui| {
                     for (k, (name, _)) in THEMES.iter().enumerate() {
-                        if ui.radio(self.theme == k, *name).clicked() { self.theme = k; save_theme(k); ui.close(); }
+                        if ui.radio(self.theme == k, *name).clicked() { self.theme = k; save_settings(k, self.calib.guides_on()); ui.close(); }
                     }
                 });
             });
