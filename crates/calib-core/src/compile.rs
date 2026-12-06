@@ -765,8 +765,12 @@ impl Compiled {
     /// interval is uneven there); a Laplace (robust) error counts with its SD.
     pub fn curve_bands(&self, dataset: usize, theta: &[f64], band: crate::Band, noise: bool) -> Result<Vec<(String, String, Vec<[f64; 4]>)>, String> {
         let Some(c) = self.curves.iter().find(|c| c.dataset == dataset) else { return Ok(vec![]) };
+        // the multiplier: Student's t for a band from the covariance (the error levels are estimated too, so a
+        // small data set gets a slightly wider band); the bootstrap's percentiles need none
+        let t = self.band_multiplier();
+        let linear = matches!(band, crate::Band::Linear(_));
         let b: Vec<[f64; 3]> = match band {
-            crate::Band::Linear(cov) => c.pred.linear(theta, cov, 0.95)?.iter().map(|x| [x[0], x[2], x[3]]).collect(),
+            crate::Band::Linear(cov) => c.pred.linear(theta, cov, 0.95)?.iter().map(|x| [x[0], x[0] - t * x[1], x[0] + t * x[1]]).collect(),
             crate::Band::Ensemble(thetas) => {
                 let v = c.pred.values(theta)?;
                 let (e, _) = c.pred.ensemble(thetas, 0.95)?;
@@ -797,11 +801,11 @@ impl Compiled {
                         Scale::Log10 => (f64::log10, |v| 10f64.powf(v)),
                     };
                     it.xs.iter().zip(seg).zip(&sig[at..at + it.xs.len()]).map(|((&x, y), &s)| {
-                        let (ty, conf) = (f(y[0]), (f(y[2]) - f(y[1])) / (2.0 * z));
+                        let (ty, conf) = (f(y[0]), (f(y[2]) - f(y[1])) / (2.0 * if linear { t } else { z }));
                         let conf = if conf.is_finite() { conf } else { 0.0 };
                         let s = data_sd.unwrap_or(s) * if laplace { std::f64::consts::SQRT_2 } else { 1.0 };
                         let tot = (conf * conf + s * s).sqrt();
-                        [x, y[0], finv(ty - z * tot), finv(ty + z * tot)]
+                        [x, y[0], finv(ty - t * tot), finv(ty + t * tot)]
                     }).collect()
                 }
             };

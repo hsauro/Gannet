@@ -257,6 +257,11 @@ fn confidence_bands_around_the_fitted_curves() {
         assert_eq!(eb.len(), curves.len());
         assert!(eb.iter().all(|(_, _, pts)| pts.iter().all(|b| b[2] <= b[3])));
 
+        // the band is the curve +/- t x its standard error: t above 1.96 for this small data set, near it for many
+        let t = c.band_multiplier();
+        assert!(t > 1.96 && t < 2.3, "t = {t}");
+        assert!((calib_core::uncertainty::t95(10) - 2.228).abs() < 0.003 && (calib_core::uncertainty::t95(3) - 3.182).abs() < 0.03);
+        assert!((calib_core::uncertainty::t95(1000) - 1.962).abs() < 0.001);
         // the prediction interval holds the confidence band, and is wider by about the measurement noise
         let pi = c.curve_bands(ds, &s.theta, calib_core::Band::Linear(&q.cov), true).expect("prediction interval");
         let mut sds: Vec<f64> = c.series.iter().filter(|x| x.dataset == ds).flat_map(|x| x.sd.iter().flatten().copied()).collect();

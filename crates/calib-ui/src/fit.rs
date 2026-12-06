@@ -665,13 +665,14 @@ impl FitWorkspace {
                     }
                     if self.band != BandFrom::Off {
                         ui.add(Checkbox::new(&mut self.band_noise, "+ noise")).on_hover_text(
-                            "Add the measurement noise: the band then shows where a new measurement would fall (a prediction \
-                             interval), not only where the curve could lie.");
+                            "Add the measurement noise: the band then shows where a new measurement would fall, not only \
+                             where the curve could lie. About 95 in 100 new measurements should land inside it.");
                     }
                     let mut on = self.band != BandFrom::Off;
                     if ui.add(Checkbox::new(&mut on, "95% band")).on_hover_text(
-                        "Shade where the model curve could lie, given the uncertainty of the estimates (a confidence band). \
-                         Tick + noise to see where new data would fall instead.").changed() {
+                        "Shade where the model curve could lie, given the uncertainty of the estimates. At each point, \
+                         the curve is inside the band with 95% confidence; that does not promise the whole curve stays \
+                         inside everywhere at once. Tick + noise to see where new data would fall instead.").changed() {
                         self.band = if on { BandFrom::Fisher } else { BandFrom::Off };
                     }
                 });

@@ -702,7 +702,9 @@ A fit (Recipe~\ref{r:first}). To follow along: \menu{File > Open example: dose r
 Figure~\ref{fig:bands}. The two kinds of band answer different questions:
 \begin{itemize}
   \item \textbf{Confidence band}: where the \emph{curve} could lie, given how uncertain the estimates are. It is
-    narrow where the data pin the curve down and wider where they do not. More data make it narrower.
+    narrow where the data pin the curve down and wider where they do not. More data make it narrower. Read it one
+    point at a time: at each point, the curve is inside the band with 95\% confidence. That does not promise the
+    whole curve stays inside the band everywhere at once.
   \item \textbf{Prediction interval}: where a \emph{new measurement} would fall: the curve's uncertainty and the
     measurement noise together. About 95\% of the data points should lie inside it. More data do not make it much
     narrower, because the noise stays.
@@ -718,8 +720,9 @@ either side of the curve. At each point along the curve:
     correlated.
   \item The program works out how sensitive the curve's value at that point is to each parameter: the vector $g$.
   \item Together they give the standard error of the curve's value there, $\mathrm{SE}(x) = \sqrt{g^{\top} C\, g}$.
-  \item The band is the curve $\pm\ 1.96 \times \mathrm{SE}(x)$: a 95\% confidence band. It assumes roughly normal
-    errors and a model close to linear in its parameters near the best fit.
+  \item The band is the curve $\pm$ about $2 \times \mathrm{SE}(x)$: a 95\% confidence band. The multiplier is 1.96
+    with many data points and a little more with few, because the error levels are estimated from the same data. It
+    assumes roughly normal errors and a model close to linear in its parameters near the best fit.
 \end{enumerate}
 A band of $\pm 1$ standard error would be about half as wide and cover only about 68\%. The width changes along the
 curve, because $g$ does: narrow where the data pin the curve down, wider where they do not.
@@ -729,7 +732,7 @@ bootstrap refit, and the band runs between the 2.5\% and 97.5\% points of those 
 above and below the curve, which suits strongly nonlinear models better.
 
 \textbf{With \ui{+ noise}}, the measurement noise $\sigma$ (the estimated error level, or the data's own SD) is added:
-the half-width is $1.96 \times \sqrt{\mathrm{SE}(x)^2 + \sigma^2}$. That is the 95\% prediction interval.
+the half-width is the same multiplier times $\sqrt{\mathrm{SE}(x)^2 + \sigma^2}$. That is the 95\% prediction interval.
 
 The \ui{+/-} column on the \ui{Results} tab is the same idea applied to each parameter: 1.96 times its standard error.
 

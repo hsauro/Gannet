@@ -92,6 +92,20 @@ pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, parametric: bool, se
     Ok(BootResult { params, n_used: used.len(), n_failed: b.n_failed, parametric, thetas: used.iter().flat_map(|x| x.iter().copied()).collect() })
 }
 
+/// The two-sided 95% multiplier of a standard error estimated with `df` degrees of freedom: Student's t (exact for 1
+/// and 2; a Cornish-Fisher expansion from 3 on, within 1% at 3 and closer beyond), tending to 1.96 for many.
+pub fn t95(df: usize) -> f64 {
+    match df {
+        0 | 1 => 12.706204736174698,
+        2 => 4.302652729749464,
+        _ => {
+            let (z, v) = (1.959963984540054_f64, df as f64);
+            z + (z.powi(3) + z) / (4.0 * v) + (5.0 * z.powi(5) + 16.0 * z.powi(3) + 3.0 * z) / (96.0 * v * v)
+                + (3.0 * z.powi(7) + 19.0 * z.powi(5) + 17.0 * z.powi(3) - 15.0 * z) / (384.0 * v.powi(3))
+        }
+    }
+}
+
 /// Where a prediction band comes from.
 pub enum Band<'a> {
     /// Linearised, from a covariance of the free parameters (n x n, row-major, on their scales).
@@ -122,8 +136,8 @@ impl Compiled {
         let n = times.len();
         let (mid, lo, hi): (Vec<f64>, Vec<f64>, Vec<f64>) = match band {
             Band::Linear(cov) => {
-                let b = pred.linear(theta, cov, 0.95)?;
-                (b.iter().map(|x| x[0]).collect(), b.iter().map(|x| x[2]).collect(), b.iter().map(|x| x[3]).collect())
+                let (b, t) = (pred.linear(theta, cov, 0.95)?, self.band_multiplier());
+                (b.iter().map(|x| x[0]).collect(), b.iter().map(|x| x[0] - t * x[1]).collect(), b.iter().map(|x| x[0] + t * x[1]).collect())
             }
             Band::Ensemble(thetas) => {
                 let v = pred.values(theta)?;
@@ -145,4 +159,8 @@ impl Compiled {
     }
 
     pub fn free_param(&self, k: usize) -> &FreeParam { &self.free[k] }
+
+    /// The multiplier of a 95% band from the covariance: Student's t with (measurements - estimated values) degrees
+    /// of freedom, as the error levels are estimated from the same data.
+    pub fn band_multiplier(&self) -> f64 { t95(self.def.measurements.len().saturating_sub(self.free.len())) }
 }
