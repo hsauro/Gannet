@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 pub struct Setup {
     pub(crate) step: Step,
+    /// Set by the Model step's "Compare with other models..." link; the screens open Alternatives.
+    pub(crate) open_alternatives: bool,
     /// Selected data set (Data and Connect).
     sel: usize,
     paste_open: bool,
@@ -25,7 +27,7 @@ pub struct Setup {
 
 impl Default for Setup {
     fn default() -> Self {
-        Setup { step: Step::Model, sel: 0, paste_open: false, paste_text: String::new(), paste_name: "Pasted data".into(), message: None,
+        Setup { step: Step::Model, open_alternatives: false, sel: 0, paste_open: false, paste_text: String::new(), paste_name: "Pasted data".into(), message: None,
                 sim_end: 10.0, sim: None, cond_open: vec![] }
     }
 }
@@ -105,6 +107,13 @@ impl Setup {
                         }
                     }
                 }
+                // the way to alternative models: quiet, for those who want it
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Link::new(egui::RichText::new("Compare with other models...").small()))
+                        .on_hover_text("Fit other models (variants of this one, or rival mechanisms) to the same data and compare them").clicked() {
+                        self.open_alternatives = true;
+                    }
+                });
             });
             if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); }
             ui.add_space(4.0);

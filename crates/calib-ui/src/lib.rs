@@ -3,6 +3,7 @@
 //! [`Calibration`] owns the project and switches between Setup (Model, Data, Connect data to model) and the Fit
 //! workspace. The host supplies the model editor, so Hwacha can use its own.
 
+mod alternatives;
 mod fit;
 mod fit_detail;
 mod fit_tabs;
@@ -22,7 +23,7 @@ use std::sync::Arc;
 pub type Editor<'a> = &'a mut dyn FnMut(&mut egui::Ui, &mut String) -> bool;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode { Setup, Fit, Petab }
+enum Mode { Setup, Fit, Petab, Alternatives }
 
 pub struct Calibration {
     project: Project,
@@ -40,6 +41,7 @@ pub struct Calibration {
     mode: Mode,
     setup: setup::Setup,
     fit: fit::FitWorkspace,
+    alt: alternatives::AltScreen,
     palette: palette::Palette,
     petab_tab: usize,
     /// Notes to show once (a PEtab import's mapping notes, an export's).
@@ -55,7 +57,7 @@ impl Calibration {
         let mut c = Calibration {
             project, rev: 1, saved_rev: 1, info: Err(String::new()), info_for: "\u{0}".into(), issues: vec![], auto_scales: vec![], issues_rev: 0,
             compiled: None, mode: Mode::Setup, setup: setup::Setup::default(), fit: fit::FitWorkspace::default(),
-            palette: palette::Palette::default(), petab_tab: 0, notes: None,
+            alt: alternatives::AltScreen::default(), palette: palette::Palette::default(), petab_tab: 0, notes: None,
         };
         c.refresh();
         c.saved_rev = c.rev;
@@ -161,7 +163,7 @@ impl Calibration {
         egui::Panel::top("calib_mode_bar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let mut m = match self.mode { Mode::Setup => 0, Mode::Fit => 1, Mode::Petab => 2 };
+                let mut m = match self.mode { Mode::Setup => 0, Mode::Fit => 1, Mode::Petab => 2, Mode::Alternatives => 3 };
                 let before = m;
                 // large, filled and wide: the switch between the two ways of working must not go unnoticed
                 ui.allocate_ui(egui::vec2(320.0, 40.0), |ui| {
@@ -187,6 +189,14 @@ impl Calibration {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(elegance::Button::new("Commands (Ctrl+K)").size(elegance::ButtonSize::Small).outline()).clicked() { self.palette.toggle(); }
+                    // alternative models: an expert step, shown here only once the project has some
+                    if !self.project.alternatives.is_empty() || self.mode == Mode::Alternatives {
+                        let label = if self.mode == Mode::Alternatives { "Close alternatives".to_string() } else { format!("Alternatives ({})", self.project.alternatives.len()) };
+                        if ui.add(elegance::Button::new(label).size(elegance::ButtonSize::Small).outline())
+                            .on_hover_text("Other models fitted to the same data and compared with this one").clicked() {
+                            self.mode = if self.mode == Mode::Alternatives { Mode::Setup } else { Mode::Alternatives };
+                        }
+                    }
                     let label = if self.mode == Mode::Petab { "Close PEtab view" } else { "PEtab view" };
                     if ui.add(elegance::Button::new(label).size(elegance::ButtonSize::Small).outline())
                         .on_hover_text("The problem as built, in PEtab's tables (read-only)").clicked() {
@@ -214,8 +224,16 @@ impl Calibration {
                 let compiled = self.compiled(ui.ctx());
                 petab_view::show(ui, &mut self.petab_tab, compiled);
             }
+            Mode::Alternatives => {
+                let compiled = self.compiled(ui.ctx());
+                match self.info.clone() {
+                    Ok(info) => changed = self.alt.show(ui, &mut self.project, &info, compiled, self.rev),
+                    Err(_) => { egui::CentralPanel::default().show(ui, |ui| { ui.label("Set up the main model first (Setup, step 1)."); }); }
+                }
+            }
         }
         if changed { self.touch(); }
+        if std::mem::take(&mut self.setup.open_alternatives) { self.mode = Mode::Alternatives; ui.ctx().request_repaint(); }
         self.notes_window(ui.ctx());
         let mut cmds = self.commands(ok);
         cmds.extend(host.iter().cloned());
@@ -239,6 +257,7 @@ impl Calibration {
         let mut v: Vec<(&str, &str)> = vec![
             ("calib:model", "Setup: Model"), ("calib:data", "Setup: Data"), ("calib:connect", "Setup: Connect data to model"),
             ("calib:petab", "PEtab view: the problem as built"),
+            ("calib:alt", "Alternatives: compare other models with this one"),
         ];
         if ok {
             v.extend([("calib:fit", "Fit workspace"), ("calib:run", "Fit: Run"), ("calib:stop", "Fit: Stop"), ("calib:suggest", "Fit: Suggest parameters to estimate"),
@@ -258,6 +277,7 @@ impl Calibration {
             "calib:data" => step(self, Step::Data),
             "calib:connect" => step(self, Step::Connect),
             "calib:petab" => self.mode = Mode::Petab,
+            "calib:alt" => self.mode = Mode::Alternatives,
             "calib:fit" => if ok { self.mode = Mode::Fit },
             "calib:run" => fit(self, FitAction::Run),
             "calib:stop" => fit(self, FitAction::Stop),

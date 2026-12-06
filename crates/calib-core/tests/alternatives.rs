@@ -1,0 +1,126 @@
+//! M6: alternative models fitted to the same data and compared.
+
+use calib_core::{Alternative, Edit, Effort, FitEvent, FitJob, ModelFit, ModelInfo, Project, alt_project, compare, compile, demo};
+use std::time::{Duration, Instant};
+
+fn fit(name: &str, p: &Project, info: &ModelInfo) -> ModelFit {
+    let c = compile(p, info).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough.config(5), || {});
+    let t0 = Instant::now();
+    loop {
+        for e in job.poll() {
+            match e { FitEvent::Finished(s) => return ModelFit::of(name, &c, &s), FitEvent::Failed(m) => panic!("{name}: {m}"), _ => {} }
+        }
+        assert!(t0.elapsed() < Duration::from_secs(300), "{name}: fit did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn main_project() -> (Project, ModelInfo) {
+    let mut p = demo::example_project().unwrap();
+    for q in &mut p.params { if ["k1", "k2"].contains(&q.id.as_str()) { q.estimate = true; } }
+    let info = ModelInfo::from_antimony(&p.model).unwrap();
+    (p, info)
+}
+
+#[test]
+fn variants_are_ranked_and_explained() {
+    let (mut p, info) = main_project();
+    let mut fixed = Alternative::variant("k2 known");
+    fixed.edits.push(Edit::Fix { id: "k2".into(), value: 0.25 });
+    let mut no_loss = Alternative::variant("no degradation");
+    no_loss.edits.push(Edit::Remove { reaction: "J2".into() });
+    p.alternatives = vec![fixed, no_loss];
+
+    let mut fits = vec![fit("main", &p, &info)];
+    for a in &p.alternatives {
+        let ap = alt_project(&p, &info, a).unwrap();
+        if a.name == "no degradation" {
+            assert!(!ap.project.params.iter().any(|q| q.id == "k2" && q.estimate), "k2 is unused once J2 is gone");
+            assert!(ap.notes.iter().any(|n| n.contains("k2 is no longer used")), "{:?}", ap.notes);
+        } else {
+            assert!(!ap.project.params.iter().find(|q| q.id == "k2").unwrap().estimate, "a fixed parameter is not estimated");
+        }
+        fits.push(fit(&a.name, &ap.project, &ap.info));
+    }
+    let cmp = compare(&fits).unwrap();
+    let names: Vec<&str> = cmp.rows.iter().map(|r| r.name.as_str()).collect();
+    println!("{names:?}\n{}", cmp.verdict);
+    for r in &cmp.rows { println!("  {:16} k={} AICc={:.2} delta={:.2} w={:.3}", r.name, r.k, r.aicc, r.delta, r.weight); }
+    assert_eq!(names.last(), Some(&"no degradation"), "a model without the loss of S2 fits worst");
+    assert!(cmp.rows.last().unwrap().delta > 10.0);
+    assert!((cmp.rows.iter().map(|r| r.weight).sum::<f64>() - 1.0).abs() < 1e-9);
+    assert!(!cmp.verdict.is_empty());
+
+    // alternatives are saved with the project
+    let back = Project::from_json(&p.to_json().unwrap()).unwrap();
+    assert_eq!(back.alternatives, p.alternatives);
+}
+
+#[test]
+fn a_model_of_its_own_is_matched_by_name_and_different_data_are_refused() {
+    let (mut p, info) = main_project();
+    // a rival mechanism with the same species: second-order loss of S2
+    let rival = demo::MODEL.replace("J2: S2 -> ; k2*S2", "J2: S2 -> ; k2*S2^2");
+    p.alternatives.push(Alternative::own_model("second order", &rival));
+    // a model that has no S2: its column is left out, so the data differ
+    let other = demo::MODEL.replace("S2", "P");
+    p.alternatives.push(Alternative::own_model("renamed", &other));
+
+    let main = fit("main", &p, &info);
+    let ap = alt_project(&p, &info, &p.alternatives[0]).unwrap();
+    assert!(ap.notes.is_empty(), "same names, nothing to say: {:?}", ap.notes);
+    let rival_fit = fit("second order", &ap.project, &ap.info);
+    let cmp = compare(&[main.clone(), rival_fit]).unwrap();
+    assert_eq!(cmp.rows[0].name, "main", "{}", cmp.verdict);
+
+    let ap = alt_project(&p, &info, &p.alternatives[1]).unwrap();
+    assert!(ap.notes.iter().any(|n| n.contains("column S2 is left out")), "{:?}", ap.notes);
+    let renamed = fit("renamed", &ap.project, &ap.info);
+    let err = compare(&[main, renamed]).err().expect("different data cannot be compared");
+    assert!(err.contains("different data"), "{err}");
+}
+
+#[test]
+fn ensemble_prediction_widens_where_models_disagree() {
+    use calib_core::{Member, ensemble_predict, ensemble_summary};
+    let (mut p, info) = main_project();
+    let mut fixed = Alternative::variant("k2 known");
+    fixed.edits.push(Edit::Fix { id: "k2".into(), value: 0.25 });
+    let mut no_loss = Alternative::variant("no degradation");
+    no_loss.edits.push(Edit::Remove { reaction: "J2".into() });
+    p.alternatives = vec![fixed, no_loss];
+    // compiled problems and fitted values for each model
+    let mut models = vec![];
+    let projects: Vec<(String, Project, ModelInfo)> = std::iter::once(("main".to_string(), p.clone(), info.clone()))
+        .chain(p.alternatives.iter().map(|a| { let ap = alt_project(&p, &info, a).unwrap(); (a.name.clone(), ap.project, ap.info) })).collect();
+    for (name, pp, ii) in &projects {
+        let c = compile(pp, ii).unwrap();
+        let mut job = FitJob::spawn(c.problem.clone(), c.start_theta(), Effort::Thorough.config(3), || {});
+        let s = loop {
+            if let Some(s) = job.poll().into_iter().find_map(|e| if let FitEvent::Finished(s) = e { Some(s) } else { None }) { break s; }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let q = c.quick(&s.theta).unwrap();
+        models.push((name.clone(), c, s.theta.clone(), q.cov.clone(), ModelFit::of(name, &compile(pp, ii).unwrap(), &s)));
+    }
+    let cmp = compare(&models.iter().map(|m| m.4.clone()).collect::<Vec<_>>()).unwrap();
+    let weight = |n: &str| cmp.rows.iter().find(|r| r.name == n).unwrap().weight;
+    let members: Vec<Member> = models.iter().map(|m| Member { name: &m.0, weight: weight(&m.0), compiled: &m.1, theta: &m.2, cov: Some(&m.3) }).collect();
+    let curves = ensemble_predict(&members, 0, 30.0, None).unwrap();
+    assert_eq!(curves.len(), 2, "S1 and S2");
+    assert_eq!(curves[0].models.len(), 2, "the model with no weight is left out");
+    println!("{}", ensemble_summary(&curves));
+    assert!(ensemble_summary(&curves).starts_with("The models agree"), "{}", ensemble_summary(&curves));
+
+    // the main model and the one without degradation, weighted alike: S2 far apart, and the band holds both
+    let even: Vec<Member> = [0, 2].iter().map(|&i| Member { name: &models[i].0, weight: 0.5, compiled: &models[i].1, theta: &models[i].2, cov: Some(&models[i].3) }).collect();
+    let curves = ensemble_predict(&even, 0, 30.0, None).unwrap();
+    let s2 = curves.iter().find(|c| c.column == "S2").unwrap();
+    for t in 0..s2.times.len() {
+        for (_, _, v) in &s2.models { assert!(s2.lower[t] <= v[t] + 1e-9 && v[t] <= s2.upper[t] + 1e-9, "the band holds every model at t = {}", s2.times[t]); }
+    }
+    let summary = ensemble_summary(&curves);
+    println!("{summary}");
+    assert!(summary.contains("disagree") && summary.contains("S2"), "{summary}");
+}

@@ -300,6 +300,9 @@ pub struct Project {
     /// Every fit run so far, oldest first.
     #[serde(default)]
     pub runs: Vec<RunRecord>,
+    /// Other models to fit to the same data and compare (an expert step; empty in the standard workflow).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<crate::alternatives::Alternative>,
 }
 
 /// Letters, digits and _ only (for generated ids).

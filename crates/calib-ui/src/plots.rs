@@ -65,6 +65,45 @@ pub fn fit_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[PlotSeries],
     });
 }
 
+/// Several models over the same data: the data as markers, one colour per measured series, and each model's
+/// curves as lines in that model's colour (the legend names the models).
+pub fn compare_plot(ui: &mut egui::Ui, id: &str, height: f32, data: &[PlotSeries], models: &[(String, Vec<PlotSeries>)], x: &XAxis, y_label: &str) {
+    let dark = ui.visuals().dark_mode;
+    let grey = if dark { egui::Color32::from_gray(200) } else { egui::Color32::from_gray(60) };
+    Plot::new(id).height(height).legend(Legend::default()).x_axis_label(x.shown()).y_axis_label(y_label).show(ui, |p| {
+        for (m, (name, series)) in models.iter().enumerate() {
+            let c = series_color(m, dark);
+            for s in series.iter().filter(|s| !s.curve.is_empty()) { p.line(Line::new(name.clone(), x.map(&s.curve)).color(c).width(2.0)); }
+        }
+        for s in data.iter().filter(|s| !s.data.is_empty()) {
+            p.points(Points::new(format!("{} data", s.name), x.map(&s.data)).color(grey).radius(4.0).filled(true));
+        }
+    });
+}
+
+/// An ensemble prediction: per measured column, the weighted mean (thick) with its 95% band (dashed) in the
+/// column's colour, each model's own prediction (thin, faint), and the run's data as markers.
+pub fn ensemble_plot(ui: &mut egui::Ui, id: &str, height: f32, curves: &[calib_core::EnsembleCurve], data: &[(String, Vec<[f64; 2]>)]) {
+    let dark = ui.visuals().dark_mode;
+    Plot::new(id).height(height).legend(Legend::default()).x_axis_label("time").y_axis_label("concentration").show(ui, |p| {
+        for (i, c) in curves.iter().enumerate() {
+            let col = series_color(i, dark);
+            let line = |v: &[f64]| c.times.iter().zip(v).map(|(t, y)| [*t, *y]).collect::<Vec<[f64; 2]>>();
+            for (name, w, v) in &c.models {
+                // one legend entry per model (egui_plot merges lines of the same name)
+                p.line(Line::new(format!("{name} ({:.0}%)", 100.0 * w), line(v)).color(col.gamma_multiply(0.45)).width(1.0));
+            }
+            p.line(Line::new(format!("{} ensemble", c.column), line(&c.value)).color(col).width(2.5));
+            for b in [&c.lower, &c.upper] {
+                p.line(Line::new("95% band", line(b)).color(col).width(1.0).style(egui_plot::LineStyle::dashed_loose()));
+            }
+            if let Some((_, pts)) = data.iter().find(|d| d.0 == c.column) {
+                p.points(Points::new(format!("{} data", c.column), pts.clone()).color(col).radius(4.0).filled(true));
+            }
+        }
+    });
+}
+
 /// Residuals (data minus model) as stems from zero, one colour per series.
 pub fn residual_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[(String, Vec<[f64; 2]>)], x: &XAxis) {
     let dark = ui.visuals().dark_mode;
