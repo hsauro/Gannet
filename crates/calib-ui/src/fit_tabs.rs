@@ -24,8 +24,8 @@ impl FitWorkspace {
         let Some(r) = &self.result else { self.message = Some("Run a fit first.".into()); return };
         if self.boot_task.as_ref().is_some_and(|t| t.is_running()) { return; }
         let (c, theta, wake, threads) = (r.compiled.clone(), r.summary.theta.clone(), ctx.clone(), r.threads);
-        let (n, par, seed) = (self.boot_n.max(10), self.boot_parametric, r.seed);
-        self.boot_task = Some(Task::spawn(move |cb| run_bootstrap(&c, &theta, n, par, seed, threads, cb), move || wake.request_repaint()));
+        let (n, kind, seed) = (self.boot_n.max(10), self.boot_kind, r.seed);
+        self.boot_task = Some(Task::spawn(move |cb| run_bootstrap(&c, &theta, n, kind, seed, threads, cb), move || wake.request_repaint()));
     }
 
     /// Notes on strongly correlated parameters, and the correlation matrix on request.
@@ -82,17 +82,26 @@ impl FitWorkspace {
 
         ui.add_space(12.0);
         ui.strong("Bootstrap");
-        ui.weak("The fit is repeated on many new data sets: simulated from the fit with its noise (parametric), or drawn from the measurements \
-                 (resampled). The spread of the estimates gives the intervals.");
+        ui.weak("The fit is repeated on many new data sets, and the spread of the estimates gives the intervals. The data sets are \
+                 made in one of three ways (hover over the menu).");
         ui.horizontal(|ui| {
             ui.label("Replicates");
             egui::ComboBox::from_id_salt("calib_boot_n").selected_text(self.boot_n.to_string()).show_ui(ui, |ui| {
                 for n in [100, 200, 500, 1000] { ui.selectable_value(&mut self.boot_n, n, n.to_string()); }
             });
-            egui::ComboBox::from_id_salt("calib_boot_kind").selected_text(if self.boot_parametric { "parametric" } else { "resampled" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.boot_parametric, true, "parametric");
-                ui.selectable_value(&mut self.boot_parametric, false, "resampled");
-            });
+            egui::ComboBox::from_id_salt("calib_boot_kind").selected_text(self.boot_kind.label()).show_ui(ui, |ui| {
+                for k in calib_core::BootKind::ALL {
+                    let tip = match k {
+                        calib_core::BootKind::Parametric => "Each data set is the fitted curve plus new random noise, drawn from a normal distribution of \
+                            the size the fit estimated (or the data's own SDs). Assumes the noise is normal. The usual choice.",
+                        calib_core::BootKind::Residuals => "Each data set is the fitted curve plus the fit's own residuals, drawn at random with \
+                            replacement. Keeps the real shape of the noise (skewed, heavy-tailed) instead of assuming it is normal.",
+                        calib_core::BootKind::Resampled => "Each data set is drawn from the measurements themselves, with replacement: some appear twice, \
+                            some not at all. Assumes nothing about the noise, but is poor with few measurements.",
+                    };
+                    ui.selectable_value(&mut self.boot_kind, k, k.label()).on_hover_text(tip);
+                }
+            }).response.on_hover_text(self.boot_kind.describe());
         });
         if task_row(ui, &self.boot_task, "Run the bootstrap", "replicates") { self.start_bootstrap(&ctx); }
         if let Some(b) = self.result.as_ref().and_then(|r| r.boot.as_ref()) {

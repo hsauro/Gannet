@@ -192,7 +192,7 @@ fn profile_section(c: &Compiled, s: &FitSummary, p: &ProfileResult) -> String {
 fn bootstrap_section(c: &Compiled, s: &FitSummary, b: &BootResult) -> String {
     let mut o = format!("<h2>Bootstrap</h2><p class='note'>The fit was repeated on {} new data sets, {}; {} replicates were used{}. \
         The spread of the estimates gives the intervals.</p>",
-        b.n_used + b.n_failed, if b.parametric { "simulated from the fit with its noise (parametric)" } else { "drawn from the measurements (resampled)" },
+        b.n_used + b.n_failed, b.kind.describe(),
         b.n_used, if b.n_failed > 0 { format!(", {} failed", b.n_failed) } else { String::new() });
     o += "<table><tr><th>Parameter</th><th>Median</th><th>95% interval</th><th></th></tr>";
     for v in &b.params {

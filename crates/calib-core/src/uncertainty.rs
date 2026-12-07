@@ -68,20 +68,50 @@ pub struct BootView {
     pub at_bound: bool,
 }
 
+/// How the bootstrap's replicate data sets are made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BootKind {
+    /// Simulated from the fit, with noise drawn from the noise model (normal, of the fitted size).
+    #[default]
+    Parametric,
+    /// The fit plus the fit's own residuals, drawn with replacement (standardized by each measurement's error).
+    Residuals,
+    /// The measurements themselves, drawn with replacement.
+    Resampled,
+}
+
+impl BootKind {
+    pub const ALL: [BootKind; 3] = [BootKind::Parametric, BootKind::Residuals, BootKind::Resampled];
+    /// The name on screen.
+    pub fn label(self) -> &'static str {
+        match self { BootKind::Parametric => "parametric", BootKind::Residuals => "residuals", BootKind::Resampled => "resampled" }
+    }
+    /// What a replicate data set is, in a few words (the report, tooltips).
+    pub fn describe(self) -> &'static str {
+        match self {
+            BootKind::Parametric => "simulated from the fit with new noise of the fitted size (parametric)",
+            BootKind::Residuals => "the fit plus its own residuals, drawn at random (residuals)",
+            BootKind::Resampled => "drawn from the measurements themselves (resampled)",
+        }
+    }
+    fn engine(self) -> Kind {
+        match self { BootKind::Parametric => Kind::Parametric, BootKind::Residuals => Kind::Residual, BootKind::Resampled => Kind::Nonparametric }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BootResult {
     pub params: Vec<BootView>,
     pub n_used: usize,
     pub n_failed: usize,
-    pub parametric: bool,
+    pub kind: BootKind,
     /// Every used replicate's free parameters (on their scales), members x free, for prediction bands.
     pub thetas: Vec<f64>,
 }
 
-/// Bootstrap from theta: `n` replicates, parametric (data simulated from the fit) or nonparametric (data
-/// resampled).
-pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, parametric: bool, seed: u64, threads: usize, progress: Progress) -> Result<BootResult, String> {
-    let o = BootstrapOptions { kind: if parametric { Kind::Parametric } else { Kind::Nonparametric }, n, seed, threads, ..Default::default() };
+/// Bootstrap from theta: `n` replicates of the given kind.
+pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, kind: BootKind, seed: u64, threads: usize, progress: Progress) -> Result<BootResult, String> {
+    let o = BootstrapOptions { kind: kind.engine(), n, seed, threads, ..Default::default() };
     let b = bootstrap(&c.problem, theta, &o, Some(progress))?;
     let used: Vec<&Vec<f64>> = b.replicates.iter().filter(|r| !matches!(r.status, Status::Failed | Status::MaxEval | Status::Cancelled) && r.nllh.is_finite())
         .map(|r| &r.x).collect();
@@ -89,7 +119,7 @@ pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, parametric: bool, se
         free_index: k, label: f.label.clone(), values: used.iter().map(|x| f.unscale(x[k])).collect(),
         lower: f.unscale(b.lower[k]), upper: f.unscale(b.upper[k]), median: f.unscale(b.median[k]), at_bound: b.at_bound[k],
     }).collect();
-    Ok(BootResult { params, n_used: used.len(), n_failed: b.n_failed, parametric, thetas: used.iter().flat_map(|x| x.iter().copied()).collect() })
+    Ok(BootResult { params, n_used: used.len(), n_failed: b.n_failed, kind, thetas: used.iter().flat_map(|x| x.iter().copied()).collect() })
 }
 
 /// The two-sided 95% multiplier of a standard error estimated with `df` degrees of freedom: Student's t quantile,

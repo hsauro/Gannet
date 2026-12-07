@@ -25,7 +25,7 @@ pub use job::{Effort, FitConfig, cores, default_threads, method_label, status_te
 pub use alternatives::{AltProject, Alternative, Comparison, Edit, EnsembleCurve, Member, ModelFit, Ranked, Search, SearchMethod, SearchSetup, Tried, ChoiceBoot, Lrt, NestedFit, alt_project, nested_tests, bootstrap_choice, bootstrap_models, candidate_alternative, compare, ensemble_predict, ensemble_summary};
 pub use model::ModelInfo;
 pub use project::{FitSettings, GlobalSearch, LocalMethod, ParamSetting, PriorKind, PriorSetting, Project, RunRecord};
-pub use uncertainty::{Band, BootResult, PredCurve, ProfileResult};
+pub use uncertainty::{Band, BootKind, BootResult, PredCurve, ProfileResult};
 
 /// A number for a table cell: 4 significant digits, scientific outside 1e-3..1e5.
 pub fn num(v: f64) -> String {

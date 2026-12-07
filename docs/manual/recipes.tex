@@ -686,9 +686,20 @@ A fit.
 
 \steps
 \begin{enumerate}
-  \item Open the \ui{Uncertainty} tab. Under \ui{Bootstrap}, set the \ui{Replicates} (200 is a good start) and press
-    \ui{Run the bootstrap}.
-  \item When it is done, press \ui{Show the bootstrap plots}, or pick \ui{Bootstrap} in the lower plot.
+  \item Open the \ui{Uncertainty} tab. Under \ui{Bootstrap}, set the \ui{Replicates}: 200 for a quick look, 1000
+    for intervals you will report (a 95\% interval rests on its most extreme 2.5\% at each end, only 5 values with
+    200 replicates).
+  \item Choose how the new data sets are made, in the menu beside it:
+    \begin{itemize}
+      \item \ui{parametric} (the usual choice): the fitted curve plus new random noise, of the size the fit found
+        (or the data's own SDs), assumed normal;
+      \item \ui{residuals}: the fitted curve plus the fit's own residuals, drawn at random, so the noise keeps its real
+        shape; for noise that is clearly not normal (lopsided, or with outliers);
+      \item \ui{resampled}: the measurements themselves, drawn at random with replacement; assumes nothing about the
+        noise, but needs many measurements.
+    \end{itemize}
+  \item Press \ui{Run the bootstrap}. When it is done, press \ui{Show the bootstrap plots}, or pick \ui{Bootstrap} in
+    the lower plot.
 \end{enumerate}
 
 \see
@@ -696,7 +707,9 @@ A table with each parameter's median and 95\% interval over the refits, and hist
 lie along a line are correlated: the data fix a combination of them better than either one.
 
 \more
-The bootstrap's spread can also give the band of a prediction (Recipe~\ref{r:predict}).
+The bootstrap's spread can also give the band of a prediction (Recipe~\ref{r:predict}). The libroadrunner manual
+explains each kind of bootstrap step by step, with a worked example, in section 6.7, ``The bootstrap: repeating the
+experiment on the computer''.
 \end{recipe}
 
 % ---------------------------------------------------------------- recipe
