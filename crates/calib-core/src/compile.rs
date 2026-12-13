@@ -57,7 +57,7 @@ pub fn value_in_name(name: &str, x: &str) -> Option<String> {
 pub fn check(project: &Project, info: &Result<ModelInfo, String>) -> Vec<Issue> {
     let mut out = vec![];
     match info {
-        Err(_) if project.model.trim().is_empty() => out.push(issue(Step::Model, Level::Error, "Write a model, or open an Antimony file.")),
+        Err(_) if project.model.trim().is_empty() => out.push(issue(Step::Model, Level::Error, "Write a model, or open a model file.")),
         Err(e) => out.push(issue(Step::Model, Level::Error, format!("The model has errors: {}", e.lines().next().unwrap_or(e)))),
         Ok(_) => {}
     }
