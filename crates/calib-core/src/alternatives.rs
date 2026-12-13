@@ -310,7 +310,7 @@ pub fn bootstrap_models(models: &[(std::sync::Arc<crate::compile::Compiled>, Vec
     for (m, (c, theta)) in models.iter().enumerate() {
         let cb = |done: usize, _: usize, best: f64| progress(m * n + done, total, best);
         let kind = if parametric { crate::uncertainty::BootKind::Parametric } else { crate::uncertainty::BootKind::Resampled };
-        let b = crate::uncertainty::run_bootstrap(c, theta, n, kind, seed + m as u64, threads, &cb)?;
+        let b = crate::uncertainty::run_bootstrap(c, theta, n, kind, 1, seed + m as u64, threads, &cb)?;
         if b.n_used == 0 { return Err("A bootstrap had no usable refits.".into()); }
         out.push(b.thetas);
     }

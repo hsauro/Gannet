@@ -97,6 +97,8 @@ pub struct FitWorkspace {
     pub(crate) boot_task: Option<Task<BootResult>>,
     pub(crate) boot_n: usize,
     pub(crate) boot_kind: calib_core::BootKind,
+    /// local fits per bootstrap replicate (0 before first use: 1)
+    pub(crate) boot_starts: usize,
     pub(crate) predict: PredictState,
     /// Runs ticked for comparison (indices into project.runs).
     pub(crate) runs_sel: Vec<usize>,
@@ -243,6 +245,7 @@ impl FitWorkspace {
         if let Some(a) = self.pending.take() { changed |= self.act(a, &ui.ctx().clone(), project, info, &compiled, rev); }
         if self.ranges_factor == 0.0 { self.ranges_factor = 100.0; }
         if self.boot_n == 0 { self.boot_n = 200; }
+        if self.boot_starts == 0 { self.boot_starts = 1; }
         egui::Panel::left("calib_left").resizable(true).default_size(780.0).min_size(460.0).show(ui, |ui| {
             // before the first fit the Results tab holds two lines, so the grid takes most of the height; after it,
             // the results need the room (each state keeps its own size when the user drags the divider)

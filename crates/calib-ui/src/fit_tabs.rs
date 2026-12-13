@@ -24,8 +24,8 @@ impl FitWorkspace {
         let Some(r) = &self.result else { self.message = Some("Run a fit first.".into()); return };
         if self.boot_task.as_ref().is_some_and(|t| t.is_running()) { return; }
         let (c, theta, wake, threads) = (r.compiled.clone(), r.summary.theta.clone(), ctx.clone(), r.threads);
-        let (n, kind, seed) = (self.boot_n.max(10), self.boot_kind, r.seed);
-        self.boot_task = Some(Task::spawn(move |cb| run_bootstrap(&c, &theta, n, kind, seed, threads, cb), move || wake.request_repaint()));
+        let (n, kind, starts, seed) = (self.boot_n.max(10), self.boot_kind, self.boot_starts.max(1), r.seed);
+        self.boot_task = Some(Task::spawn(move |cb| run_bootstrap(&c, &theta, n, kind, starts, seed, threads, cb), move || wake.request_repaint()));
     }
 
     /// Notes on strongly correlated parameters, and the correlation matrix on request.
@@ -62,6 +62,7 @@ impl FitWorkspace {
                  This replaces the quick verdicts with more reliable ones.");
         if task_row(ui, &self.profile_task, "Check with profiles", "walks") { self.start_profiles(&ctx); }
         let mut show = None;
+        let mut run_again = false;
         if let Some(p) = self.result.as_ref().and_then(|r| r.profiles.as_ref()) {
             if let Some(d) = p.better { ui.colored_label(ui.visuals().warn_fg_color, format!("A profile found a fit {} better than this one: run a more thorough fit.", num(d))); }
             egui::Grid::new("calib_prof_table").striped(true).num_columns(3).spacing([20.0, 6.0]).show(ui, |ui| {
@@ -102,10 +103,29 @@ impl FitWorkspace {
                     ui.selectable_value(&mut self.boot_kind, k, k.label()).on_hover_text(tip);
                 }
             }).response.on_hover_text(self.boot_kind.describe());
+            ui.add_space(12.0);
+            ui.label("Starts per replicate");
+            egui::ComboBox::from_id_salt("calib_boot_starts").selected_text(self.boot_starts.to_string()).show_ui(ui, |ui| {
+                for s in [1, 3, 5, 10] { ui.selectable_value(&mut self.boot_starts, s, s.to_string()); }
+            }).response.on_hover_text("Each replicate is fitted from the fit (1) or also from other points spread over the parameter \
+                ranges, keeping the best. One start is quick, but on a harder model some replicates' fits stall or miss their best \
+                point; they are left out, and since they are the ones the data constrain least, the intervals come out too \
+                narrow. More starts take longer (5 starts took about twice as long as 1 on a 12-parameter model).");
         });
         if task_row(ui, &self.boot_task, "Run the bootstrap", "replicates") { self.start_bootstrap(&ctx); }
         if let Some(b) = self.result.as_ref().and_then(|r| r.boot.as_ref()) {
-            ui.weak(format!("{} replicates used{}.", b.n_used, if b.n_failed > 0 { format!(", {} failed", b.n_failed) } else { String::new() }));
+            ui.weak(format!("{} replicates used{}{}.", b.n_used, if b.n_failed > 0 { format!(", {} left out", b.n_failed) } else { String::new() },
+                            if b.starts > 1 { format!(" ({} starts each)", b.starts) } else { String::new() }));
+            // many left out: the intervals rest on the replicates that happened to fit, and are likely too narrow
+            if b.n_failed * 20 > b.n_used + b.n_failed {
+                let why: Vec<String> = b.left_out.iter().map(|(m, k)| format!("{m}: {k}")).collect();
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{} of {} replicates were left out ({}). Their fits did not \
+                    finish, and they are the ones the data constrain least, so these intervals are likely too narrow.",
+                    b.n_failed, b.n_used + b.n_failed, why.join("; ")));
+                if b.starts < 5 && ui.add(Button::new("Run again with 5 starts per replicate").size(ButtonSize::Small).outline()).clicked() {
+                    run_again = true;
+                }
+            }
             egui::Grid::new("calib_boot_table").striped(true).num_columns(3).spacing([20.0, 6.0]).show(ui, |ui| {
                 ui.strong("Parameter"); ui.strong("Median"); ui.strong("95% interval"); ui.end_row();
                 for v in &b.params {
@@ -123,6 +143,7 @@ impl FitWorkspace {
             }
         }
         if let Some(v) = show { self.lower.view = v; self.lower.enlarged = false; }
+        if run_again { self.boot_starts = 5; self.start_bootstrap(&ctx); }
         let _ = project;
     }
 

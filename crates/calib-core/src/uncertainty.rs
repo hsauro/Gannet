@@ -105,21 +105,36 @@ pub struct BootResult {
     pub n_used: usize,
     pub n_failed: usize,
     pub kind: BootKind,
+    /// local fits per replicate (1: one from the fit; more: also from points spread over the bounds)
+    pub starts: usize,
+    /// why the replicates left out stopped, with how many: (reason, count), most common first
+    pub left_out: Vec<(String, usize)>,
     /// Every used replicate's free parameters (on their scales), members x free, for prediction bands.
     pub thetas: Vec<f64>,
 }
 
-/// Bootstrap from theta: `n` replicates of the given kind.
-pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, kind: BootKind, seed: u64, threads: usize, progress: Progress) -> Result<BootResult, String> {
-    let o = BootstrapOptions { kind: kind.engine(), n, seed, threads, ..Default::default() };
+/// Bootstrap from theta: `n` replicates of the given kind, each fitted from theta (starts 1) or also from starts - 1
+/// points spread over the bounds, the best fit kept. One start from theta can miss a replicate's best point and
+/// lose fits that stall in flat valleys; the ones lost are those the data constrain least, so the intervals come out
+/// too narrow.
+#[allow(clippy::too_many_arguments)]
+pub fn run_bootstrap(c: &Compiled, theta: &[f64], n: usize, kind: BootKind, starts: usize, seed: u64, threads: usize, progress: Progress) -> Result<BootResult, String> {
+    let o = BootstrapOptions { kind: kind.engine(), n, seed, threads, starts: starts.max(1), ..Default::default() };
     let b = bootstrap(&c.problem, theta, &o, Some(progress))?;
-    let used: Vec<&Vec<f64>> = b.replicates.iter().filter(|r| !matches!(r.status, Status::Failed | Status::MaxEval | Status::Cancelled) && r.nllh.is_finite())
-        .map(|r| &r.x).collect();
+    let ok = |r: &roadrunner_nitro::fit::Replicate| !matches!(r.status, Status::Failed | Status::MaxEval | Status::Cancelled) && r.nllh.is_finite();
+    let used: Vec<&Vec<f64>> = b.replicates.iter().filter(|r| ok(r)).map(|r| &r.x).collect();
+    let mut left_out: Vec<(String, usize)> = vec![];
+    for r in b.replicates.iter().filter(|r| !ok(r)) {
+        let m = if r.status == Status::MaxEval { "ran out of evaluations".to_string() } else { r.status.message().to_string() };
+        match left_out.iter_mut().find(|(k, _)| *k == m) { Some(e) => e.1 += 1, None => left_out.push((m, 1)) }
+    }
+    left_out.sort_by(|a, b| b.1.cmp(&a.1));
     let params = c.free.iter().enumerate().filter(|(_, f)| f.kind == ParamKind::Model).map(|(k, f)| BootView {
         free_index: k, label: f.label.clone(), values: used.iter().map(|x| f.unscale(x[k])).collect(),
         lower: f.unscale(b.lower[k]), upper: f.unscale(b.upper[k]), median: f.unscale(b.median[k]), at_bound: b.at_bound[k],
     }).collect();
-    Ok(BootResult { params, n_used: used.len(), n_failed: b.n_failed, kind, thetas: used.iter().flat_map(|x| x.iter().copied()).collect() })
+    Ok(BootResult { params, n_used: used.len(), n_failed: b.n_failed, kind, starts: starts.max(1), left_out,
+                    thetas: used.iter().flat_map(|x| x.iter().copied()).collect() })
 }
 
 /// The two-sided 95% multiplier of a standard error estimated with `df` degrees of freedom: Student's t quantile,

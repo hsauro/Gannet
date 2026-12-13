@@ -95,7 +95,7 @@ fn profiles_bootstrap_bands_and_report() {
     let k1 = pr.params.iter().find(|v| v.label == "k1").unwrap();
     assert!(k1.verdict.lower < 0.42 && k1.verdict.upper > 0.4);
 
-    let b = run_bootstrap(&c, &s.theta, 40, calib_core::BootKind::Parametric, 1, 2, &no_progress).unwrap();
+    let b = run_bootstrap(&c, &s.theta, 40, calib_core::BootKind::Parametric, 1, 1, 2, &no_progress).unwrap();
     assert!(b.n_used >= 30, "{} of 40 replicates used", b.n_used);
     assert!(b.params.iter().all(|x| x.lower < x.median && x.median < x.upper));
 
