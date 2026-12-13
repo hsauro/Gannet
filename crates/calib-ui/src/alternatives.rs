@@ -202,7 +202,7 @@ impl AltScreen {
             } else {
                 ui.horizontal(|ui| {
                     ui.strong("Its own model");
-                    if ui.add(Button::new("Open Antimony file...").size(ButtonSize::Small).outline()).clicked() {
+                    if ui.add(Button::new("Open model file...").size(ButtonSize::Small).outline()).on_hover_text("An Antimony file (.ant, .txt)").clicked() {
                         if let Some(path) = rfd::FileDialog::new().add_filter("Antimony", &["ant", "txt", "antimony"]).pick_file() {
                             if let Ok(t) = std::fs::read_to_string(path) { a.model = t; changed = true; }
                         }

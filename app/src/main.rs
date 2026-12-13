@@ -12,6 +12,9 @@ fn main() -> eframe::Result<()> {
             .with_title("Model Calibration")
             .with_inner_size([1400.0, 880.0])
             .with_min_inner_size([1000.0, 620.0]),
+        // the window's position and size are remembered between sessions (eframe's persistence, which also moves a
+        // window saved on a monitor no longer connected back onto one); the size above is for the first start
+        persist_window: true,
         ..Default::default()
     };
     eframe::run_native("Model Calibration", options, Box::new(|_cc| Ok(Box::new(App::default()))))
@@ -254,6 +257,10 @@ fn editor(ui: &mut egui::Ui, text: &mut String) -> bool {
 }
 
 impl eframe::App for App {
+    /// Only the window is remembered, not egui's own state (panel sizes and the like): the screens size their panels
+    /// for what they show.
+    fn persist_egui_memory(&self) -> bool { false }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let theme = (THEMES[self.theme.min(THEMES.len() - 1)].1)();
         let pal = theme.palette.clone();

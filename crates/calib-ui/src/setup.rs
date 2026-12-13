@@ -1,4 +1,4 @@
-//! Setup: a rail with three steps (Load model, Load data, Connect data to model), each with a status, and the selected
+//! Setup: a rail with three steps (Model, Data, Connect data to model), each with a status, and the selected
 //! step's screen. What the Connect step shows grows with the data: column lines always; conditions from two data
 //! sets on; input, group and start/read-out lines when the data have inputs or groups.
 
@@ -15,6 +15,8 @@ pub struct Setup {
     pub(crate) open_alternatives: bool,
     /// Set by an offer of a guide; the screens start it.
     pub(crate) start_guide: Option<crate::guide::GuideKind>,
+    /// a host command asked for from the start panel (open, ex0, ex1)
+    pub(crate) host_request: Option<&'static str>,
     /// No offers of a guide: one is being followed, or the guides are turned off.
     pub(crate) no_guide_offer: bool,
     /// Selected data set (Data and Connect).
@@ -31,13 +33,13 @@ pub struct Setup {
 
 impl Default for Setup {
     fn default() -> Self {
-        Setup { step: Step::Model, open_alternatives: false, start_guide: None, no_guide_offer: false, sel: 0, paste_open: false, paste_text: String::new(), paste_name: "Pasted data".into(), message: None,
+        Setup { step: Step::Model, open_alternatives: false, start_guide: None, host_request: None, no_guide_offer: false, sel: 0, paste_open: false, paste_text: String::new(), paste_name: "Pasted data".into(), message: None,
                 sim_end: 10.0, sim: None, cond_open: vec![] }
     }
 }
 
 // the steps named by what to do in them, so a newcomer sees where to begin
-const STEPS: [(Step, &str); 3] = [(Step::Model, "1  Load model"), (Step::Data, "2  Load data"), (Step::Connect, "3  Connect data to model")];
+const STEPS: [(Step, &str); 3] = [(Step::Model, "1  Model"), (Step::Data, "2  Data"), (Step::Connect, "3  Connect data to model")];
 
 /// What Setup needs besides the project.
 pub struct SetupCtx<'a> {
@@ -68,6 +70,14 @@ impl Setup {
 
     fn rail(&mut self, ui: &mut egui::Ui, issues: &[Issue], not_started: [bool; 3], compile_err: Option<&str>) {
         ui.add_space(8.0);
+        // what the rail is for: the labels alone did not say what to do
+        ui.strong("Set up the fit");
+        ui.weak("Three steps, in order. Click a step to work on it.");
+        ui.add_space(8.0);
+        const WHAT: [&str; 3] = ["The model to fit: write it, or open a model file.",
+                                 "Your measurements: import a table or paste one.",
+                                 "Usually done for you: columns named like the model's quantities connect themselves. \
+                                  Look here when they are not, or to say what each experiment set."];
         for (k, (step, label)) in STEPS.into_iter().enumerate() {
             let mut worst = issues.iter().filter(|i| i.step == step).map(|i| i.level).max();
             if step == Step::Connect && compile_err.is_some() { worst = Some(Level::Error); }
@@ -82,8 +92,12 @@ impl Setup {
                 ui.painter().circle_filled(r.center(), 5.0, color);
                 if ui.selectable_label(self.step == step, egui::RichText::new(label).size(15.0)).clicked() { self.step = step; }
             });
-            ui.add_space(4.0);
+            ui.horizontal(|ui| { ui.add_space(22.0); ui.add(egui::Label::new(egui::RichText::new(WHAT[k]).small().weak()).wrap()); });
+            ui.add_space(8.0);
         }
+        ui.weak("Dots: grey not started, green done, amber worth a look, red needs fixing. When the dots are green, \
+            press Fit at the top to estimate the parameters.");
+        ui.add_space(4.0);
         ui.separator();
         egui::ScrollArea::vertical().id_salt("calib_rail_issues").show(ui, |ui| {
             let mine: Vec<&Issue> = issues.iter().filter(|i| i.step == self.step).collect();
@@ -102,10 +116,10 @@ impl Setup {
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Load model");
+                ui.heading("Model");
                 ui.add_space(12.0);
-                // the first thing to press on an empty start screen: filled, as Import file... is on Load data
-                if ui.add(Button::new("Open Antimony file...").size(ButtonSize::Small)).clicked() {
+                // the first thing to press on an empty start screen: filled, as Import data file... is on Data
+                if ui.add(Button::new("Open model file...").size(ButtonSize::Small)).on_hover_text("An Antimony file (.ant, .txt)").clicked() {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Antimony", &["ant", "txt", "antimony"]).pick_file() {
                         match std::fs::read_to_string(&path) {
                             Ok(t) => { project.model = t; changed = true; }
@@ -138,9 +152,27 @@ impl Setup {
     fn model_side(&mut self, ui: &mut egui::Ui, project: &Project, info: &Result<ModelInfo, String>) {
         let info = match info {
             Ok(i) => i,
-            Err(_) if project.model.trim().is_empty() => {
-                ui.label("Write the model in Antimony on the left, or open an Antimony file.");
-                ui.weak("Or use File > Open example to see a complete project.");
+            Err(_) if project.model.trim().is_empty() && project.datasets.is_empty() => {
+                // a blank project: one place that says where to start, so the File menu's Open, the examples and
+                // the steps' own buttons are not a puzzle
+                ui.heading("Where to start");
+                ui.add_space(6.0);
+                ui.strong("A new calibration");
+                ui.label("Open your model with Open model file... at the top, or write it in Antimony in the editor. \
+                    Then go on to step 2, Data.");
+                ui.add_space(10.0);
+                ui.strong("A project you saved before");
+                if ui.add(Button::new("Open a saved project...").size(ButtonSize::Small).outline()).on_hover_text("A .calib file").clicked() {
+                    self.host_request = Some("open");
+                }
+                ui.add_space(10.0);
+                ui.strong("See how it works");
+                ui.horizontal(|ui| {
+                    if ui.add(Button::new("Example: time course").size(ButtonSize::Small).outline()).clicked() { self.host_request = Some("ex0"); }
+                    if ui.add(Button::new("Example: dose response").size(ButtonSize::Small).outline()).clicked() { self.host_request = Some("ex1"); }
+                });
+                ui.add_space(10.0);
+                ui.weak("Have a PEtab problem? Use File > Import PEtab...");
                 if !self.no_guide_offer {
                     ui.add_space(8.0);
                     ui.weak("Or follow a guide, step by step:");
@@ -197,9 +229,9 @@ impl Setup {
         let species = info.as_ref().map(|i| i.species_ids()).unwrap_or_default();
         let params = info.as_ref().map(|i| i.param_ids()).unwrap_or_default();
         ui.horizontal(|ui| {
-            ui.heading("Load data");
+            ui.heading("Data");
             ui.add_space(12.0);
-            if ui.add(Button::new("Import file...").size(ButtonSize::Small)).clicked() {
+            if ui.add(Button::new("Import data file...").size(ButtonSize::Small)).on_hover_text("A CSV or TSV table").clicked() {
                 if let Some(path) = rfd::FileDialog::new().add_filter("Data table", &["csv", "tsv", "txt", "dat"]).pick_file() {
                     let name = path.file_stem().map_or("Data".into(), |s| s.to_string_lossy().to_string());
                     let src = path.file_name().map_or(String::new(), |s| s.to_string_lossy().to_string());

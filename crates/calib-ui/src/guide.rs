@@ -115,11 +115,11 @@ fn compare_two(s: &Seen) -> Vec<GuideStep> {
     let setup = if !s.has_model {
         GuideStep { short: "Model and data", done: false,
             what: "Load the model you have now. It becomes the main model; the second model is made from it or written beside it.".into(),
-            acts: vec![("Load model", "Setup, step 1", Act::Step(Step::Model)), example] }
+            acts: vec![("Go to Model", "Setup, step 1", Act::Step(Step::Model)), example] }
     } else if !s.has_data {
         GuideStep { short: "Model and data", done: false,
             what: "Load the data both models will be fitted to.".into(),
-            acts: vec![("Load data", "Setup, step 2", Act::Step(Step::Data)), example] }
+            acts: vec![("Go to Data", "Setup, step 2", Act::Step(Step::Data)), example] }
     } else {
         GuideStep { short: "Model and data", done: s.setup_ok,
             what: "Finish Setup: the line at the top names what is left to do.".into(),

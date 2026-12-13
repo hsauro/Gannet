@@ -198,7 +198,7 @@ impl Calibration {
                     let first = self.issues.iter().find(|i| i.level == Level::Error && i.step != Step::Fit);
                     let text = match first {
                         Some(i) => {
-                            let step = match i.step { Step::Model => "1 Load model", Step::Data => "2 Load data", _ => "3 Connect" };
+                            let step = match i.step { Step::Model => "1 Model", Step::Data => "2 Data", _ => "3 Connect" };
                             let more = self.issues.iter().filter(|i| i.level == Level::Error && i.step != Step::Fit).count() - 1;
                             let more = if more > 0 { format!(" ({more} more)") } else { String::new() };
                             format!("To open Fit: {} (step {step}){more}", i.text.trim_end_matches('.'))
@@ -286,6 +286,7 @@ impl Calibration {
         self.notes_window(ui.ctx());
         let mut cmds = self.commands(ok);
         cmds.extend(host.iter().cloned());
+        if let Some(id) = self.setup.host_request.take() { return Some(id.to_string()); }
         if host_cmd.is_some() { return host_cmd; }
         let chosen = self.palette.show(ui.ctx(), &cmds)?;
         if self.run_command(&chosen, ok) { return None; }
@@ -352,7 +353,7 @@ impl Calibration {
     fn commands(&self, ok: bool) -> Vec<(String, String)> {
         let mut v: Vec<(&str, &str)> = if self.guides_on { guide::GuideKind::ALL.iter().map(|k| (k.id(), k.label())).collect() } else { vec![] };
         v.extend([
-            ("calib:model", "Setup: Load model"), ("calib:data", "Setup: Load data"), ("calib:connect", "Setup: Connect data to model"),
+            ("calib:model", "Setup: Model"), ("calib:data", "Setup: Data"), ("calib:connect", "Setup: Connect data to model"),
             ("calib:petab", "PEtab view: the problem as built"),
             ("calib:alt", "Alternatives: compare other models with this one"),
         ]);

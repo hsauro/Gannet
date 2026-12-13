@@ -144,6 +144,22 @@ impl FitWorkspace {
         }
         if let Some(v) = show { self.lower.view = v; self.lower.enlarged = false; }
         if run_again { self.boot_starts = 5; self.start_bootstrap(&ctx); }
+
+        ui.add_space(16.0);
+        egui::CollapsingHeader::new("Why is there no MCMC (Bayesian sampling) here?").id_salt("calib_no_mcmc").show(ui, |ui| {
+            ui.label("MCMC samples the parameters in proportion to how well they fit the data. It was tested side by side \
+                with profiles and the bootstrap on published models (the PEtab Benchmark Collection):");
+            ui.label("  - Where the data determine a parameter, all three methods gave the same interval, but MCMC took \
+                far longer: on a 15-parameter model, 2 hours 17 minutes against 3 minutes for the profiles.");
+            ui.label("  - Where the data do not determine a parameter, the profile says so plainly. MCMC still reports \
+                an interval, but it mostly reflects the parameter's limits, not the data.");
+            ui.label("  - On larger models MCMC often never settles down, even after hours.");
+            ui.label("So for how sure you can be of each parameter, use the profiles first and the bootstrap as a check.");
+            ui.add_space(4.0);
+            ui.label("To sample anyway, use the Python interface of roadrunner_nitro:");
+            ui.code("result = fit.fit_model(model, data, ['k1', 'k2'])\ns = result.sample()\nprint(s)");
+            ui.weak("The roadrunner_nitro manual, section 8.14 (Which method to use), gives the full comparison.");
+        });
         let _ = project;
     }
 

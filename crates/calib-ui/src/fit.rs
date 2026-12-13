@@ -625,8 +625,17 @@ impl FitWorkspace {
                 let p = &j.progress;
                 let (done, total) = (p.starts_done.load(Ordering::Relaxed), p.starts_total.load(Ordering::Relaxed));
                 let t = j.elapsed().as_secs();
-                let state = if j.is_running() { if j.is_cancelled() { "Stopping" } else { "Start" } } else { "Done:" };
-                ui.weak(format!("{state} {done} of {total} - best {} - {}:{:02} - {} evaluations", num(p.best()), t / 60, t % 60, p.evaluations.load(Ordering::Relaxed)));
+                // commas and words, not " - " (which read as minus signs: "best 82.01 - 0:00")
+                let time = match t { 0 => "under 1 s".to_string(), 1..=59 => format!("{t} s"), _ => format!("{} min {:02} s", t / 60, t % 60) };
+                let sims = p.evaluations.load(Ordering::Relaxed);
+                let line = if !j.is_running() {
+                    format!("Done: {done} of {total} starts, best objective {}, {time}, {sims} simulations", num(p.best()))
+                } else {
+                    let state = if j.is_cancelled() { "Stopping" } else { "Running" };
+                    format!("{state}: {done} of {total} starts finished, best objective so far {}, {time}, {sims} simulations", num(p.best()))
+                };
+                ui.weak(line).on_hover_text("The objective measures how far the model is from the data: lower is better. A start is one \
+                    fit from one starting point; a simulation is one run of the model.");
             }
             None => {
                 let n = project.fit.starts.max(1);

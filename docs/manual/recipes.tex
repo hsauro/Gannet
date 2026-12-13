@@ -239,9 +239,9 @@ The program has two ways of working, switched with the large \ui{Setup} / \ui{Fi
 \begin{description}[font=\sffamily\bfseries, leftmargin=1.6cm, style=nextline]
   \item[Setup] three steps, listed down the left side:
   \begin{enumerate}[label=\arabic*.]
-    \item \ui{Load model}: write the model in Antimony, or \ui{Open Antimony file...}. The right side says whether
+    \item \ui{Model}: write the model in Antimony, or \ui{Open model file...}. The right side says whether
       the model is correct and draws a quick simulation.
-    \item \ui{Load data}: \ui{Import file...} (CSV or TSV) or \ui{Paste...}. The program guesses what each column
+    \item \ui{Data}: \ui{Import data file...} (CSV or TSV) or \ui{Paste...}. The program guesses what each column
       is (Time, Measured, Input, Group, an error column); the second row of the table shows its guess, and you can
       change it.
     \item \ui{Connect data to model}: which model quantity each measured column is, what was different in each
@@ -275,9 +275,9 @@ You have a model and one time course, and want the parameter values that make th
 
 \steps
 \begin{enumerate}
-  \item In \ui{Load model}, press \ui{Open Antimony file...} and choose \file{two\_step.ant}. The right side
+  \item In \ui{Model}, press \ui{Open model file...} and choose \file{two\_step.ant}. The right side
     reads \ui{Model OK: 2 species, 2 parameters that can be estimated.}
-  \item In \ui{Load data}, press \ui{Import file...} and choose \file{task1\_decay.csv}. The columns are guessed:
+  \item In \ui{Data}, press \ui{Import data file...} and choose \file{task1\_decay.csv}. The columns are guessed:
     \texttt{time} is the Time, \texttt{S1} and \texttt{S2} are Measured.
   \item Open \ui{Connect data to model}. It reads \ui{Column S1 is [S1]} and \ui{Column S2 is [S2]}: the columns
     were matched to the model's species by name. The model, at its starting values, is drawn over the data.
@@ -468,7 +468,7 @@ level 10.
 
 \steps
 \begin{enumerate}
-  \item In \ui{Load data}, press \ui{Add data set} and import the time course. The list of \ui{Data sets} now has
+  \item In \ui{Data}, press \ui{Add data set} and import the time course. The list of \ui{Data sets} now has
     two entries; select one to see and change it.
   \item Select the time course and open \ui{Connect data to model}. Its file has no column for L, so the model
     would run with its own value, L = 0. Set the dose: on the \ui{Conditions:} line press \ui{Change...}, pick L and
@@ -847,7 +847,7 @@ that experiment would be informative.
 
 The recipes in this part use the \ui{Alternatives} screen. It is for the step after a single fit, and nothing in it
 gets in the way of an ordinary fit. Open it from the small \ui{Compare with other models...} link on the
-\ui{Load model} step, or from \ui{Commands (Ctrl+K)}.
+\ui{Model} step, or from \ui{Commands (Ctrl+K)}.
 
 % ---------------------------------------------------------------- recipe
 \begin{recipe}{Compare two models of the same data}{r:compare}
