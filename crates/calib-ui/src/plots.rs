@@ -55,10 +55,16 @@ pub fn dataset_plots(c: &calib_core::Compiled, dataset: usize, theta: &[f64], ba
     Ok((ps, rs, XAxis { label: a.label, log: a.log }))
 }
 
-/// Measured points as markers (with error bars) and model curves as lines, one colour per series.
-pub fn fit_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[PlotSeries], x: &XAxis, y_label: &str) {
+/// The widest point of the bands drawn: (full width in screen pixels at the plot's current zoom, in data units).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BandWidth { pub pixels: f32, pub value: f64 }
+
+/// Measured points as markers (with error bars) and model curves as lines, one colour per series. Returns the
+/// widest band drawn (None without bands), so the caller can say when a band is too thin to see.
+pub fn fit_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[PlotSeries], x: &XAxis, y_label: &str) -> Option<BandWidth> {
     let dark = ui.visuals().dark_mode;
-    Plot::new(id).height(height).legend(Legend::default()).x_axis_label(x.shown()).y_axis_label(y_label).show(ui, |p| {
+    let widest = series.iter().flat_map(|s| s.band.iter()).map(|q| q[2] - q[1]).filter(|w| w.is_finite()).fold(f64::NAN, f64::max);
+    let shown = Plot::new(id).height(height).legend(Legend::default()).x_axis_label(x.shown()).y_axis_label(y_label).show(ui, |p| {
         // the bands first, so the curves and data are drawn over them
         for (i, s) in series.iter().enumerate().filter(|(_, s)| !s.band.is_empty()) {
             let b: Vec<[f64; 3]> = s.band.iter().map(|q| [x.x(q[0]), q[1], q[2]]).filter(|q| q.iter().all(|v| v.is_finite())).collect();
@@ -79,6 +85,7 @@ pub fn fit_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[PlotSeries],
             if !s.data.is_empty() { p.points(Points::new(name, x.map(&s.data)).color(c).radius(4.0).filled(true)); }
         }
     });
+    widest.is_finite().then(|| BandWidth { pixels: (widest * shown.transform.dpos_dvalue_y().abs()) as f32, value: widest })
 }
 
 /// Several models over the same data: the data as markers, one colour per measured series, and each model's

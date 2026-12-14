@@ -1,0 +1,14 @@
+// Linear chain: $Xo -> S1 -> S2 -> S3 -> $X1, every step reversible (mass action)
+// Xo and X1 are held fixed (boundary species, the $ sign); S1, S2 and S3 start at 0.
+model linear_chain
+    compartment C = 1
+    species $Xo in C, S1 in C, S2 in C, S3 in C, $X1 in C
+    J1: $Xo -> S1; k1*Xo - k2*S1
+    J2: S1 -> S2;  k3*S1 - k4*S2
+    J3: S2 -> S3;  k5*S2 - k6*S3
+    J4: S3 -> $X1; k7*S3 - k8*X1
+    Xo = 10; X1 = 5
+    S1 = 0; S2 = 0; S3 = 0
+    k1 = 1; k2 = 1; k3 = 1; k4 = 1
+    k5 = 1; k6 = 1; k7 = 1; k8 = 1
+end

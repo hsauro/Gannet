@@ -263,7 +263,7 @@ impl Setup {
             let (lo, hi) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(0.0, f64::max));
             let log = label != "time" && lo > 0.0 && hi / lo >= 20.0;
             let series: Vec<PlotSeries> = pts.into_iter().map(|(n, p)| PlotSeries { sd: vec![None; p.len()], name: n, data: p, curve: vec![], band: vec![] }).collect();
-            plots::fit_plot(ui, "calib_data_plot", ui.available_height(), &series, &XAxis { label, log }, "value");
+            let _ = plots::fit_plot(ui, "calib_data_plot", ui.available_height(), &series, &XAxis { label, log }, "value");
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -364,7 +364,7 @@ impl Setup {
                     let theta = c.start_theta();
                     for w in c.scale_warnings(&theta, &names) { ui.colored_label(ui.visuals().warn_fg_color, w); }
                     match plots::dataset_plots(&c, sel, &theta, None) {
-                        Ok((ps, _, x)) => plots::fit_plot(ui, "calib_connect_plot", ui.available_height(), &ps, &x, "concentration"),
+                        Ok((ps, _, x)) => { let _ = plots::fit_plot(ui, "calib_connect_plot", ui.available_height(), &ps, &x, "concentration"); }
                         Err(e) => { ui.colored_label(ui.visuals().error_fg_color, format!("Simulation failed: {e}")); }
                     }
                 }

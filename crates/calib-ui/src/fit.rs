@@ -125,6 +125,8 @@ pub struct FitWorkspace {
     pub(crate) band_noise: bool,
     /// The band last computed, for what: recomputed only when the fit, the data set or the source changes.
     band_cache: Option<(BandKey, BandResult)>,
+    /// The widest band on the fit plot last frame: to say when it is too thin to see beside the curve's line.
+    band_width: Option<plots::BandWidth>,
 }
 
 /// Why a press of Run could not start a fit.
@@ -729,12 +731,21 @@ impl FitWorkspace {
                 }
                 Ok(_) => {}
             }
+            // the curve's line is 2 pixels wide: a band under 8 shows at most 3 either side of it, easily missed
+            if let (Ok(_), Some(w)) = (b, self.band_width) {
+                if w.pixels < 8.0 {
+                    ui.weak(format!(
+                        "The 95% band is too narrow to see beside the curves here: at most {} wide (+/- {}). The data pin the \
+                         curves down closely. To see it, zoom in on the plot (Ctrl + mouse wheel, or drag a box with the \
+                         right mouse button); a double-click resets the view.", num(w.value), num(w.value / 2.0)));
+                }
+            }
         }
         let data = plots::dataset_plots(&c, self.dataset, &theta, bands.as_ref().and_then(|b| b.as_ref().ok()).map(|v| v.as_slice()));
         let total = ui.available_height();
         if !self.lower.enlarged {
             match &data {
-                Ok((ps, _, x)) => plots::fit_plot(ui, "calib_fit_plot", (total * self.lower.split - 24.0).max(140.0), ps, x, "concentration"),
+                Ok((ps, _, x)) => { self.band_width = plots::fit_plot(ui, "calib_fit_plot", (total * self.lower.split - 24.0).max(140.0), ps, x, "concentration"); }
                 Err(e) => { ui.colored_label(ui.visuals().error_fg_color, format!("Simulation failed: {e}")); }
             }
             lower_plot::divider(ui, &mut self.lower, total);

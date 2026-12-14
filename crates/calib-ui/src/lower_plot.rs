@@ -22,13 +22,23 @@ pub(crate) struct LowerState {
     pub(crate) together: bool,
     /// Bootstrap as a scatter of two parameters (else histograms).
     pub(crate) pair: bool,
+    /// Bootstrap as a grid of every pair (a corner plot): scatters below the diagonal, histograms on it.
+    pub(crate) corner: bool,
     pub(crate) pair_xy: (usize, usize),
     /// Free-parameter indices the user hid.
     pub(crate) hidden: Vec<usize>,
+    /// Columns of the profile and histogram grids: 0 is automatic (all the plots at once where they fit).
+    pub(crate) cols: usize,
+    /// The grid's plots ignore the mouse wheel and dragging, so the wheel scrolls the whole grid.
+    pub(crate) lock_plots: bool,
+    /// Profiles of log-scale parameters drawn against the value itself (else against log10 of it).
+    pub(crate) prof_linear: bool,
+    /// Bootstrap histograms and scatter of log-scale parameters drawn against the value itself (else log10).
+    pub(crate) boot_linear: bool,
 }
 
 impl Default for LowerState {
-    fn default() -> Self { LowerState { view: View::Residuals, split: 0.64, enlarged: false, together: false, pair: false, pair_xy: (0, 1), hidden: vec![] } }
+    fn default() -> Self { LowerState { view: View::Residuals, split: 0.64, enlarged: false, together: false, pair: false, corner: false, pair_xy: (0, 1), hidden: vec![], cols: 0, lock_plots: true, prof_linear: false, boot_linear: false } }
 }
 
 /// What the lower plot asks the workspace to do.
@@ -69,19 +79,70 @@ pub(crate) fn header(ui: &mut egui::Ui, st: &mut LowerState, r: Option<&FitResul
                 st.together = t == 1;
                 ui.add_space(8.0);
                 params_menu(ui, st, c, &p.params.iter().map(|v| v.free_index).collect::<Vec<_>>());
+                if !st.together {
+                    grid_options(ui, st);
+                    ui.checkbox(&mut st.prof_linear, egui::RichText::new("Linear axis").small()).on_hover_text(
+                        "Draw the profiles of parameters fitted on a log scale against the value itself, not its log10. \
+                         Easier to read for a well-determined parameter, and it shows plainly when zero fits; but a side \
+                         that stays open over several decades is squeezed against zero, so check open sides on the log axis.");
+                }
             });
         },
         View::Bootstrap => if let (Some(c), Some(b)) = (c, r.and_then(|r| r.boot.as_ref())) {
             ui.horizontal(|ui| {
-                let mut t = st.pair as usize;
-                ui.add(SegmentedControl::new(&mut t, ["Histograms", "Pair"]).size(elegance::SegmentedSize::Small).id_salt("calib_boot_layout"));
-                st.pair = t == 1;
+                let mut t = if st.corner { 2 } else { st.pair as usize };
+                ui.add(SegmentedControl::new(&mut t, ["Histograms", "Pair", "All pairs"]).size(elegance::SegmentedSize::Small).id_salt("calib_boot_layout"));
+                (st.pair, st.corner) = (t == 1, t == 2);
                 ui.add_space(8.0);
                 let idx: Vec<usize> = b.params.iter().map(|v| v.free_index).collect();
-                if st.pair { pair_menus(ui, st, c, &idx); } else { params_menu(ui, st, c, &idx); }
+                if st.pair { pair_menus(ui, st, c, &idx); }
+                else if st.corner { params_menu(ui, st, c, &idx); lock_option(ui, st); }
+                else { params_menu(ui, st, c, &idx); grid_options(ui, st); }
+                ui.checkbox(&mut st.boot_linear, egui::RichText::new("Linear axis").small()).on_hover_text(
+                    "Draw parameters fitted on a log scale against the value itself, not its log10 (the histograms are \
+                     then binned on that axis). Easier to read for a well-determined parameter; a spread over several \
+                     decades is squeezed against zero, so check wide ones on the log axis.");
             });
         },
     }
+}
+
+/// The grid's options: how many columns, and whether its plots catch the mouse wheel.
+fn grid_options(ui: &mut egui::Ui, st: &mut LowerState) {
+    ui.add_space(8.0);
+    let label = |n: usize| if n == 0 { "Columns: auto".to_string() } else { format!("Columns: {n}") };
+    egui::ComboBox::from_id_salt("calib_grid_cols").selected_text(egui::RichText::new(label(st.cols)).small()).show_ui(ui, |ui| {
+        for n in 0..=4 { ui.selectable_value(&mut st.cols, n, label(n)); }
+    }).response.on_hover_text("Auto: as few columns as show every plot at once, without scrolling, where they fit");
+    lock_option(ui, st);
+}
+
+/// "Lock the plots": the grid's plots ignore the mouse wheel and dragging.
+fn lock_option(ui: &mut egui::Ui, st: &mut LowerState) {
+    ui.checkbox(&mut st.lock_plots, egui::RichText::new("Lock the plots").small()).on_hover_text(
+        "The plots ignore the mouse wheel and dragging, so the wheel scrolls the whole set. Untick to zoom into one plot \
+         (Ctrl + wheel, or drag a box with the right button); a double-click resets its view.");
+}
+
+/// The grid of small plots: columns (the user's, or the fewest that show all `n` at once where they fit, each at
+/// least 220 points wide and 100 high) and each cell's height (the rows share `h` when they all fit).
+fn grid(n: usize, width: f32, h: f32, cols: usize) -> (usize, f32) {
+    const MIN_W: f32 = 220.0;
+    const MIN_H: f32 = 100.0;
+    const EXTRA: f32 = 34.0; // the title line and the gap under each row
+    let most = ((width + 12.0) / (MIN_W + 12.0)).floor().max(1.0) as usize;
+    let cols = if cols > 0 { cols.min(n.max(1)) } else {
+        (1..=most.min(4).min(n.max(1))).find(|&c| (h - 8.0) / n.div_ceil(c) as f32 - EXTRA >= MIN_H).unwrap_or(most.min(4).min(n.max(1)))
+    };
+    let rows = n.div_ceil(cols);
+    let all = (h - 8.0) / rows as f32 - EXTRA;
+    let cell_h = if all >= MIN_H { all } else { ((h - 8.0) / rows.min(2) as f32 - EXTRA).max(120.0) };
+    (cols, cell_h)
+}
+
+/// A small plot of the grid, locked or not.
+fn grid_plot<'a>(pl: Plot<'a>, st: &LowerState) -> Plot<'a> {
+    if st.lock_plots { pl.allow_scroll(false).allow_zoom(false).allow_drag(false).allow_boxed_zoom(false) } else { pl }
 }
 
 /// "Parameters (n of m)": tick which parameters to show.
@@ -164,9 +225,7 @@ pub(crate) fn profiles(ui: &mut egui::Ui, st: &LowerState, r: Option<&FitResult>
         if skipped.is_empty() { ui.weak("Steep, narrow valley: well determined. Wide or open at a side: poorly determined there."); }
         else { ui.weak(format!("Not shown here (best value not above 0): {}. Use One each.", skipped.join(", "))); }
     } else {
-        let cols = if ui.available_width() > 480.0 && shown.len() > 1 { 2 } else { 1 };
-        let rows = shown.len().div_ceil(cols);
-        let cell_h = ((h - 8.0) / rows.min(2) as f32 - 34.0).max(120.0);
+        let (cols, cell_h) = grid(shown.len(), ui.available_width(), h, st.cols);
         let w = (ui.available_width() - 12.0 * (cols as f32 - 1.0)) / cols as f32;
         egui::ScrollArea::vertical().id_salt("calib_prof_scroll").show(ui, |ui| {
             for chunk in shown.chunks(cols) {
@@ -180,12 +239,13 @@ pub(crate) fn profiles(ui: &mut egui::Ui, st: &LowerState, r: Option<&FitResult>
                                     ui.weak(format!("{} to {}", num(v.verdict.lower), num(v.verdict.upper)));
                                 });
                                 let f = c.free_param(v.free_index);
-                                let tx = |x: f64| if f.log { x.log10() } else { x };
+                                let log = f.log && !st.prof_linear;
+                                let tx = |x: f64| if log { x.log10() } else { x };
                                 let pts: Vec<[f64; 2]> = v.points.iter().map(|q| [tx(q[0]), q[1]]).collect();
                                 let best = tx(f.unscale(r.summary.theta[v.free_index]));
                                 let weak = ui.visuals().weak_text_color();
-                                Plot::new(("calib_profile_r", *i)).width(w).height(cell_h)
-                                    .x_axis_label(if f.log { format!("{} (log10)", v.label) } else { v.label.clone() }).y_axis_label("worse by")
+                                grid_plot(Plot::new(("calib_profile_r", *i)), st).width(w).height(cell_h)
+                                    .x_axis_label(if log { format!("{} (log10)", v.label) } else { v.label.clone() }).y_axis_label("worse by")
                                     .show(ui, |pl| {
                                         pl.hline(HLine::new("95% threshold", p.threshold).color(warn).style(LineStyle::dashed_dense()));
                                         pl.vline(VLine::new("best fit", best).color(weak).style(LineStyle::dotted_dense()));
@@ -202,6 +262,79 @@ pub(crate) fn profiles(ui: &mut egui::Ui, st: &LowerState, r: Option<&FitResult>
     LowerAction::None
 }
 
+/// Every pair of the shown parameters on a grid (a corner plot): below the diagonal, row i's parameter against
+/// column j's, a dot per replicate and the best fit marked; on the diagonal, each parameter's histogram. A
+/// parameter keeps its axis range down its column and across its row, so the panels line up; names only on the
+/// bottom row and the left column. Panels at least 80 points square: more parameters scroll.
+fn corner(ui: &mut egui::Ui, st: &LowerState, r: &FitResult, b: &calib_core::BootResult, h: f32) {
+    let dark = ui.visuals().dark_mode;
+    let warn = ui.visuals().warn_fg_color;
+    let c = &r.compiled;
+    // per shown parameter: label, axis label, values on its axis, best fit on its axis
+    let mut ps: Vec<(String, String, Vec<f64>, f64)> = vec![];
+    for v in b.params.iter().filter(|v| !st.hidden.contains(&v.free_index)) {
+        let f = c.free_param(v.free_index);
+        let log = f.log && !st.boot_linear;
+        let tx = |x: f64| if log { x.log10() } else { x };
+        ps.push((v.label.clone(), if log { format!("{} (log10)", v.label) } else { v.label.clone() },
+                 v.values.iter().map(|&x| tx(x)).collect(), tx(f.unscale(r.summary.theta[v.free_index]))));
+    }
+    let n = ps.len();
+    if n < 2 { ui.weak("All pairs needs at least two parameters ticked in Parameters."); return; }
+    let range = |xs: &[f64]| {
+        let (lo, hi) = xs.iter().filter(|x| x.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
+        let pad = ((hi - lo) * 0.05).max(1e-9);
+        (lo - pad, hi + pad)
+    };
+    let ranges: Vec<(f64, f64)> = ps.iter().map(|p| range(&p.2)).collect();
+    let gap = 2.0;
+    let left = 56.0; // room for the left column's axis
+    let cell = ((ui.available_width() - left - gap * n as f32) / n as f32).min((h - 60.0) / n as f32).max(80.0);
+    egui::ScrollArea::both().id_salt("calib_corner_scroll").show(ui, |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+        for i in 0..n {
+            ui.horizontal(|ui| {
+                for j in 0..=i {
+                    let (bottom, first) = (i == n - 1, j == 0);
+                    let w = cell + if first { left } else { 0.0 };
+                    let hh = cell + if bottom { 30.0 } else { 0.0 };
+                    let (xl, xh) = ranges[j];
+                    let mut pl = grid_plot(Plot::new(("calib_corner", i, j)), st).width(w).height(hh)
+                        .show_axes([bottom, first]).y_axis_min_width(if first { left - 8.0 } else { 0.0 })
+                        .include_x(xl).include_x(xh).set_margin_fraction(egui::vec2(0.0, 0.0));
+                    if bottom { pl = pl.x_axis_label(ps[j].1.clone()); }
+                    if i == j {
+                        // the diagonal: this parameter's histogram
+                        let xs: Vec<f64> = ps[i].2.iter().copied().filter(|x| x.is_finite()).collect();
+                        let nb = 20usize;
+                        let bw = ((xh - xl) / nb as f64).max(1e-12);
+                        let mut counts = vec![0usize; nb];
+                        for x in &xs { counts[(((x - xl) / bw) as usize).min(nb - 1)] += 1; }
+                        let bars: Vec<Bar> = counts.iter().enumerate().map(|(k, &m)| Bar::new(xl + (k as f64 + 0.5) * bw, m as f64).width(bw * 0.9)).collect();
+                        if first { pl = pl.y_axis_label("replicates"); }
+                        pl.include_y(0.0).show(ui, |p| {
+                            p.bar_chart(BarChart::new(ps[i].0.clone(), bars).color(series_color(i, dark)));
+                            p.vline(VLine::new("best fit", ps[i].3).color(warn).width(1.5));
+                        });
+                    } else {
+                        // below the diagonal: row i's parameter (y) against column j's (x)
+                        let (yl, yh) = ranges[i];
+                        if first { pl = pl.y_axis_label(ps[i].1.clone()); }
+                        let pts: Vec<[f64; 2]> = ps[j].2.iter().zip(&ps[i].2).map(|(&x, &y)| [x, y]).filter(|q| q[0].is_finite() && q[1].is_finite()).collect();
+                        pl.include_y(yl).include_y(yh).show(ui, |p| {
+                            p.points(Points::new("replicates", pts).color(series_color(0, dark).gamma_multiply(0.6)).radius(1.5).filled(true));
+                            p.points(Points::new("best fit", vec![[ps[j].3, ps[i].3]]).color(warn).radius(4.0).shape(egui_plot::MarkerShape::Diamond).filled(true));
+                        });
+                    }
+                }
+            });
+        }
+        ui.add_space(4.0);
+        ui.weak("Below the diagonal, one parameter against another, a dot per replicate: a tilted or curved cloud means \
+                 the two trade off against each other. On the diagonal, each parameter's own spread.");
+    });
+}
+
 /// The bootstrap, as `st` says.
 pub(crate) fn bootstrap(ui: &mut egui::Ui, st: &LowerState, r: Option<&FitResult>, running: Option<(usize, usize)>) -> LowerAction {
     let Some(r) = r else { ui.weak("Run a fit first."); return LowerAction::None; };
@@ -214,17 +347,19 @@ pub(crate) fn bootstrap(ui: &mut egui::Ui, st: &LowerState, r: Option<&FitResult
     let c = &r.compiled;
     let h = ui.available_height().max(120.0);
     let warn = ui.visuals().warn_fg_color;
+    if st.corner { corner(ui, st, r, b, h); return LowerAction::None; }
     if st.pair {
         let (Some(vx), Some(vy)) = (b.params.iter().find(|v| v.free_index == st.pair_xy.0), b.params.iter().find(|v| v.free_index == st.pair_xy.1)) else {
             ui.weak("The scatter needs two estimated parameters."); return LowerAction::None;
         };
         let (fx, fy) = (c.free_param(vx.free_index), c.free_param(vy.free_index));
-        let tx = |x: f64| if fx.log { x.log10() } else { x };
-        let ty = |y: f64| if fy.log { y.log10() } else { y };
+        let (lx, ly) = (fx.log && !st.boot_linear, fy.log && !st.boot_linear);
+        let tx = |x: f64| if lx { x.log10() } else { x };
+        let ty = |y: f64| if ly { y.log10() } else { y };
         let pts: Vec<[f64; 2]> = vx.values.iter().zip(&vy.values).map(|(&x, &y)| [tx(x), ty(y)]).filter(|p| p[0].is_finite() && p[1].is_finite()).collect();
         let best = [tx(fx.unscale(r.summary.theta[vx.free_index])), ty(fy.unscale(r.summary.theta[vy.free_index]))];
         let lab = |l: &str, log: bool| if log { format!("{l} (log10)") } else { l.to_string() };
-        Plot::new("calib_boot_pair").height(h - 34.0).legend(Legend::default()).x_axis_label(lab(&vx.label, fx.log)).y_axis_label(lab(&vy.label, fy.log))
+        Plot::new("calib_boot_pair").height(h - 34.0).legend(Legend::default()).x_axis_label(lab(&vx.label, lx)).y_axis_label(lab(&vy.label, ly))
             .show(ui, |pl| {
                 pl.points(Points::new("replicates", pts).color(series_color(0, dark).gamma_multiply(0.7)).radius(2.5).filled(true));
                 pl.points(Points::new("best fit", vec![best]).color(warn).radius(6.0).shape(egui_plot::MarkerShape::Diamond).filled(true));
@@ -234,9 +369,7 @@ pub(crate) fn bootstrap(ui: &mut egui::Ui, st: &LowerState, r: Option<&FitResult
     }
     let shown: Vec<(usize, &calib_core::uncertainty::BootView)> = b.params.iter().enumerate().filter(|(_, v)| !st.hidden.contains(&v.free_index)).collect();
     if shown.is_empty() { ui.weak("No parameter is ticked in Parameters."); return LowerAction::None; }
-    let cols = if ui.available_width() > 480.0 && shown.len() > 1 { 2 } else { 1 };
-    let rows = shown.len().div_ceil(cols);
-    let cell_h = ((h - 8.0) / rows.min(2) as f32 - 34.0).max(110.0);
+    let (cols, cell_h) = grid(shown.len(), ui.available_width(), h, st.cols);
     let w = (ui.available_width() - 12.0 * (cols as f32 - 1.0)) / cols as f32;
     egui::ScrollArea::vertical().id_salt("calib_boot_scroll").show(ui, |ui| {
         for chunk in shown.chunks(cols) {
@@ -250,7 +383,8 @@ pub(crate) fn bootstrap(ui: &mut egui::Ui, st: &LowerState, r: Option<&FitResult
                                 if v.at_bound { ui.colored_label(warn, "at a bound").on_hover_text("The fit is at a bound: this interval can look narrower than it is. Check the profile."); }
                             });
                             let f = c.free_param(v.free_index);
-                            let tx = |x: f64| if f.log { x.log10() } else { x };
+                            let log = f.log && !st.boot_linear;
+                            let tx = |x: f64| if log { x.log10() } else { x };
                             let xs: Vec<f64> = v.values.iter().map(|&x| tx(x)).filter(|x| x.is_finite()).collect();
                             if xs.len() < 2 { ui.weak("Too few replicates to draw."); return; }
                             let (lo, hi) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
@@ -261,8 +395,8 @@ pub(crate) fn bootstrap(ui: &mut egui::Ui, st: &LowerState, r: Option<&FitResult
                             let bars: Vec<Bar> = counts.iter().enumerate().map(|(k, &n)| Bar::new(lo + (k as f64 + 0.5) * bw, n as f64).width(bw * 0.9)).collect();
                             let best = tx(f.unscale(r.summary.theta[v.free_index]));
                             let weak = ui.visuals().weak_text_color();
-                            Plot::new(("calib_boot_r", *i)).width(w).height(cell_h).include_y(0.0)
-                                .x_axis_label(if f.log { format!("{} (log10)", v.label) } else { v.label.clone() }).y_axis_label("replicates")
+                            grid_plot(Plot::new(("calib_boot_r", *i)), st).width(w).height(cell_h).include_y(0.0)
+                                .x_axis_label(if log { format!("{} (log10)", v.label) } else { v.label.clone() }).y_axis_label("replicates")
                                 .show(ui, |pl| {
                                     pl.bar_chart(BarChart::new(v.label.clone(), bars).color(series_color(*i, dark)));
                                     pl.vline(VLine::new("best fit", best).color(warn).width(2.0));
