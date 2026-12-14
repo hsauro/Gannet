@@ -751,15 +751,28 @@ impl FitWorkspace {
             lower_plot::divider(ui, &mut self.lower, total);
         }
         lower_plot::header(ui, &mut self.lower, self.result.as_ref());
+        // Save plot: the whole lower view (every profile, histogram or panel) drawn again off screen at its size
+        if let (Some(pdf), Some(rect)) = (self.lower.save.take(), self.lower.last_rect) {
+            let name = match self.lower.view { View::Residuals => "residuals", View::Profiles => "profiles", View::Bootstrap => "bootstrap" };
+            let me = &*self;
+            crate::export::save_as(ui.ctx(), rect.size(), name, pdf, &|ui| match me.lower.view {
+                View::Residuals => { if let Ok((_, rs, x)) = &data { let h = ui.available_height(); plots::residual_plot(ui, "calib_residual_plot", h, rs, x); } }
+                View::Profiles => { lower_plot::profiles(ui, &me.lower, me.result.as_ref(), None); }
+                View::Bootstrap => { lower_plot::bootstrap(ui, &me.lower, me.result.as_ref(), None); }
+            });
+        }
         ui.add_space(4.0);
-        let act = match self.lower.view {
+        // the area the lower plot takes, kept for its Save plot button (which saves the whole grid)
+        let lower = ui.scope(|ui| match self.lower.view {
             View::Residuals => {
                 if let Ok((_, rs, x)) = &data { plots::residual_plot(ui, "calib_residual_plot", ui.available_height().max(100.0), rs, x); }
                 LowerAction::None
             }
             View::Profiles => lower_plot::profiles(ui, &self.lower, self.result.as_ref(), progress_of(&self.profile_task)),
             View::Bootstrap => lower_plot::bootstrap(ui, &self.lower, self.result.as_ref(), progress_of(&self.boot_task)),
-        };
+        });
+        self.lower.last_rect = Some(lower.response.rect);
+        let act = lower.inner;
         let ctx = ui.ctx().clone();
         match act {
             LowerAction::RunProfiles => self.start_profiles(&ctx),

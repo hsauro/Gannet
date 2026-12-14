@@ -4,6 +4,7 @@
 //! workspace. The host supplies the model editor, so Hwacha can use its own.
 
 mod alternatives;
+mod export;
 mod fit;
 mod fit_detail;
 mod fit_tabs;
@@ -174,6 +175,7 @@ impl Calibration {
     /// Draw the calibration screens into `ui`. `editor` draws the model editor. `host` lists the host's own
     /// commands (id, label) for the command palette; the id of one the user chose is returned for the host to do.
     pub fn show(&mut self, ui: &mut egui::Ui, editor: Editor, host: &[(String, String)]) -> Option<String> {
+        export::poll(ui.ctx());
         // before anything draws, so a focused text box (the model editor) never sees the shortcut
         if palette::Palette::shortcut(ui.ctx()) { self.palette.toggle(); }
         self.refresh();

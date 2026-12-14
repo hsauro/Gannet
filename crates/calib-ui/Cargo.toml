@@ -11,3 +11,10 @@ egui = { workspace = true }
 egui-elegance = { workspace = true }
 egui_plot = { workspace = true }
 rfd = { workspace = true }
+# saving plots: PNG, and the compressed image of a PDF (the versions egui already brings in)
+png = "0.18"
+miniz_oxide = "0.8"
+
+[dev-dependencies]
+# the off-screen render in the tests needs egui's built-in fonts (the app gets them through eframe)
+egui = { workspace = true, features = ["default_fonts"] }

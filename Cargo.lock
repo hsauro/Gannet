@@ -291,6 +291,8 @@ dependencies = [
  "egui",
  "egui-elegance",
  "egui_plot",
+ "miniz_oxide 0.8.9",
+ "png",
  "rfd",
 ]
 

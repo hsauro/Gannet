@@ -232,7 +232,7 @@ impl FitWorkspace {
             ui.strong("Prediction");
             ui.weak(format!("with the fitted values{}", if st.use_boot { ", band from the bootstrap" } else { ", band from the Fisher information" }));
         });
-        Plot::new("calib_predict").height(ui.available_height()).legend(Legend::default()).x_axis_label("time").y_axis_label("value").show(ui, |pl| {
+        let shown_plot = Plot::new("calib_predict").height(ui.available_height()).legend(Legend::default()).x_axis_label("time").y_axis_label("value").show(ui, |pl| {
             for (i, pc) in curves.iter().enumerate() {
                 let col = series_color(i, dark);
                 let line = |v: &[f64]| -> Vec<[f64; 2]> { pc.times.iter().zip(v).filter(|(_, y)| y.is_finite()).map(|(&t, &y)| [t, y]).collect() };
@@ -246,6 +246,7 @@ impl FitWorkspace {
                 }
             }
         });
+        crate::export::menu(&shown_plot.response, "prediction", &|ui| { self.prediction_plot(ui); });
         true
     }
 

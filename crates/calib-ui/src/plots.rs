@@ -85,6 +85,7 @@ pub fn fit_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[PlotSeries],
             if !s.data.is_empty() { p.points(Points::new(name, x.map(&s.data)).color(c).radius(4.0).filled(true)); }
         }
     });
+    crate::export::menu(&shown.response, "fit", &|ui| { let h = ui.available_height(); let _ = fit_plot(ui, id, h, series, x, y_label); });
     widest.is_finite().then(|| BandWidth { pixels: (widest * shown.transform.dpos_dvalue_y().abs()) as f32, value: widest })
 }
 
@@ -93,7 +94,7 @@ pub fn fit_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[PlotSeries],
 pub fn compare_plot(ui: &mut egui::Ui, id: &str, height: f32, data: &[PlotSeries], models: &[(String, Vec<PlotSeries>)], x: &XAxis, y_label: &str) {
     let dark = ui.visuals().dark_mode;
     let grey = if dark { egui::Color32::from_gray(200) } else { egui::Color32::from_gray(60) };
-    Plot::new(id).height(height).legend(Legend::default()).x_axis_label(x.shown()).y_axis_label(y_label).show(ui, |p| {
+    let shown_plot = Plot::new(id).height(height).legend(Legend::default()).x_axis_label(x.shown()).y_axis_label(y_label).show(ui, |p| {
         for (m, (name, series)) in models.iter().enumerate() {
             let c = series_color(m, dark);
             for s in series.iter().filter(|s| !s.curve.is_empty()) { p.line(Line::new(name.clone(), x.map(&s.curve)).color(c).width(2.0)); }
@@ -102,13 +103,14 @@ pub fn compare_plot(ui: &mut egui::Ui, id: &str, height: f32, data: &[PlotSeries
             p.points(Points::new(format!("{} data", s.name), x.map(&s.data)).color(grey).radius(4.0).filled(true));
         }
     });
+    crate::export::menu(&shown_plot.response, "model-comparison", &|ui| { let h = ui.available_height(); compare_plot(ui, id, h, data, models, x, y_label); });
 }
 
 /// An ensemble prediction: per measured column, the weighted mean (thick) with its 95% band (dashed) in the
 /// column's colour, each model's own prediction (thin, faint), and the run's data as markers.
 pub fn ensemble_plot(ui: &mut egui::Ui, id: &str, height: f32, curves: &[calib_core::EnsembleCurve], data: &[(String, Vec<[f64; 2]>)]) {
     let dark = ui.visuals().dark_mode;
-    Plot::new(id).height(height).legend(Legend::default()).x_axis_label("time").y_axis_label("concentration").show(ui, |p| {
+    let shown_plot = Plot::new(id).height(height).legend(Legend::default()).x_axis_label("time").y_axis_label("concentration").show(ui, |p| {
         for (i, c) in curves.iter().enumerate() {
             let col = series_color(i, dark);
             let line = |v: &[f64]| c.times.iter().zip(v).map(|(t, y)| [*t, *y]).collect::<Vec<[f64; 2]>>();
@@ -125,13 +127,14 @@ pub fn ensemble_plot(ui: &mut egui::Ui, id: &str, height: f32, curves: &[calib_c
             }
         }
     });
+    crate::export::menu(&shown_plot.response, "ensemble", &|ui| { let h = ui.available_height(); ensemble_plot(ui, id, h, curves, data); });
 }
 
 /// Residuals (data minus model) as stems from zero, one colour per series.
 pub fn residual_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[(String, Vec<[f64; 2]>)], x: &XAxis) {
     let dark = ui.visuals().dark_mode;
     let axis = if dark { egui::Color32::from_gray(150) } else { egui::Color32::from_gray(100) };
-    Plot::new(id).height(height).legend(Legend::default()).x_axis_label(x.shown()).y_axis_label("data - model").show(ui, |p| {
+    let shown_plot = Plot::new(id).height(height).legend(Legend::default()).x_axis_label(x.shown()).y_axis_label("data - model").show(ui, |p| {
         p.hline(HLine::new("", 0.0).color(axis).width(1.0));
         for (i, (name, pts)) in series.iter().enumerate() {
             let c = series_color(i, dark);
@@ -140,16 +143,18 @@ pub fn residual_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[(String
             p.points(Points::new(name.clone(), pts).color(c).radius(2.5));
         }
     });
+    crate::export::menu(&shown_plot.response, "residuals", &|ui| { let h = ui.available_height(); residual_plot(ui, id, h, series, x); });
 }
 
 /// Lines only (the Model step's quick simulation).
 pub fn line_plot(ui: &mut egui::Ui, id: &str, height: f32, series: &[(String, Vec<[f64; 2]>)]) {
     let dark = ui.visuals().dark_mode;
-    Plot::new(id).height(height).legend(Legend::default()).x_axis_label("time").y_axis_label("concentration").show(ui, |p| {
+    let shown_plot = Plot::new(id).height(height).legend(Legend::default()).x_axis_label("time").y_axis_label("concentration").show(ui, |p| {
         for (i, (name, pts)) in series.iter().enumerate() {
             p.line(Line::new(name.clone(), pts.clone()).color(series_color(i, dark)).width(2.0));
         }
     });
+    crate::export::menu(&shown_plot.response, "simulation", &|ui| { let h = ui.available_height(); line_plot(ui, id, h, series); });
 }
 
 /// Final objective of each start, best first, as how far above the best it ended (log10 of 1 + the difference,
@@ -159,7 +164,8 @@ pub fn waterfall(ui: &mut egui::Ui, height: f32, objectives: &[f64]) {
     let pts: Vec<[f64; 2]> = objectives.iter().enumerate().map(|(i, v)| [i as f64 + 1.0, (1.0 + (v - best).max(0.0)).log10()]).collect();
     let n = objectives.len() as f64;
     let dark = ui.visuals().dark_mode;
-    Plot::new("calib_waterfall").height(height).x_axis_label("start, best first").y_axis_label("above best")
+    let shown_plot = Plot::new("calib_waterfall").height(height).x_axis_label("start, best first").y_axis_label("above best")
         .allow_drag(false).allow_zoom(false).allow_scroll(false).include_y(0.0).include_y(1.0).include_x(0.0).include_x(n + 1.0)
         .show(ui, |p| { p.points(Points::new("starts", pts).color(series_color(0, dark)).radius(3.0)); });
+    crate::export::menu(&shown_plot.response, "starts", &|ui| { let h = ui.available_height(); waterfall(ui, h, objectives); });
 }
