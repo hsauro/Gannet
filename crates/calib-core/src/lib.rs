@@ -28,6 +28,9 @@ pub use project::{FitSettings, GlobalSearch, LocalMethod, ParamSetting, PriorKin
 pub use uncertainty::{Band, BootKind, BootResult, PredCurve, ProfileResult};
 
 /// A number for a table cell: 4 significant digits, scientific outside 1e-3..1e5.
+/// The engine's version (libroadrunner_nitro), as built in: for the About box.
+pub fn engine_version() -> &'static str { roadrunner_nitro::version_str() }
+
 pub fn num(v: f64) -> String {
     if !v.is_finite() { return "-".into(); }
     let a = v.abs();

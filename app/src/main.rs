@@ -51,6 +51,8 @@ struct App {
     confirm: Option<Pending>,
     /// The user agreed to close without saving (or saved): let the window close.
     closing: bool,
+    /// The About box is open.
+    about: bool,
 }
 
 /// What waits behind the "Save changes?" question.
@@ -62,7 +64,7 @@ impl Default for App {
         let theme = load_theme().unwrap_or(0);
         let mut calib = calib_ui::Calibration::default();
         calib.set_guides(load_guides());
-        App { calib, path: None, theme, message: None, title: String::new(), confirm: None, closing: false }
+        App { calib, path: None, theme, message: None, title: String::new(), confirm: None, closing: false, about: false }
     }
 }
 
@@ -157,7 +159,7 @@ impl App {
         let mut v: Vec<(String, String)> = [
             ("new", "File: New project"), ("open", "File: Open project..."), ("save", "File: Save"), ("saveas", "File: Save as..."),
             ("ex0", "File: Open example: time course"), ("ex1", "File: Open example: dose response"),
-            ("import", "File: Import PEtab..."), ("export", "File: Export PEtab..."),
+            ("import", "File: Import PEtab..."), ("export", "File: Export PEtab..."), ("about", "Help: About Gannet"),
         ].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         v.extend(THEMES.iter().enumerate().map(|(k, (n, _))| (format!("theme{k}"), format!("Theme: {n}"))));
         v.push(("guides-toggle".into(), "View: Show or hide the guides (the I want to... button and its offers)".into()));
@@ -189,6 +191,7 @@ impl App {
             "guides-on" => self.set_guides(true),
             "guides-off" => self.set_guides(false),
             "guides-toggle" => self.set_guides(!self.calib.guides_on()),
+            "about" => self.about = true,
             t if t.starts_with("theme") => { self.theme = t[5..].parse().unwrap_or(0); save_settings(self.theme, self.calib.guides_on()); }
             _ => {}
         }
@@ -215,6 +218,9 @@ impl App {
                     ui.close();
                 }
             });
+            ui.menu_button("Help", |ui| {
+                if ui.button("About Gannet...").clicked() { ui.close(); self.about = true; }
+            });
             if let Some(m) = &self.message { ui.colored_label(ui.visuals().warn_fg_color, m); }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button(format!("Theme: {}", THEMES[self.theme].0), |ui| {
@@ -224,6 +230,35 @@ impl App {
                 });
             });
         });
+    }
+
+    /// The About box: name, version, what Gannet is, the engine it was built with, where it lives, and the funding.
+    fn about_dialog(&mut self, ctx: &egui::Context) {
+        if !self.about { return; }
+        // the version as major.minor (1.0); the full one from the build (1.0.0) on hover
+        let full = env!("CARGO_PKG_VERSION");
+        let short: String = full.split('.').take(2).collect::<Vec<_>>().join(".");
+        let mut close = false;
+        egui::Modal::new(egui::Id::unique("app_about")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(APP);
+            ui.label(format!("Version {short}")).on_hover_text(format!("Version {full}"));
+            ui.add_space(6.0);
+            ui.label("Fitting models of biochemical networks to experimental data, and finding out how far the answer can be trusted.");
+            ui.add_space(6.0);
+            ui.label(format!("Simulation and fitting engine: libroadrunner_nitro {}", calib_core::engine_version()));
+            ui.hyperlink_to("github.com/hsauro/Gannet", "https://github.com/hsauro/Gannet");
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label("This work was supported by NIH Biomedical Imaging and Bioengineering award P41 EB023912 through HMS at \
+                      the Center for Reproducible Biomedical Modeling");
+            ui.hyperlink_to("reproduciblebiomodels.org", "https://reproduciblebiomodels.org");
+            ui.add_space(10.0);
+            if ui.add(elegance::Button::new("Close").outline()).clicked() { close = true; }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
+        });
+        if close { self.about = false; }
     }
 
     /// The "Save changes?" dialog, while an action waits on it.
@@ -298,6 +333,7 @@ impl eframe::App for App {
             self.confirm = Some(Pending::Close);
         }
         self.confirm_dialog(ui.ctx());
+        self.about_dialog(ui.ctx());
         self.update_title(ui.ctx());
     }
 }
