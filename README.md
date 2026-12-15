@@ -1,63 +1,103 @@
 # Gannet
 
-A desktop GUI for model calibration: fitting Antimony models to experimental data, built on
-[libroadrunner_nitro](../libroadrunner_nitro) with egui and egui-elegance. It is
-designed to be easy for novices and complete for experienced modellers, and to be
-embeddable later in Hwacha.
+Gannet is a desktop program for fitting models of biochemical networks to experimental data, and for finding
+out how far the answer can be trusted. You write or open a model in Antimony (or SBML), bring in your
+measurements, and Gannet estimates the parameters, tells you which ones the data actually determine, and shows
+the uncertainty around the fitted curves and predictions.
 
-Specification: https://claude.ai/artifact/2UWUxfYeeVFwfM7epAp32E
+It is built for two kinds of user at once: a newcomer can get a first fit in a few clicks, guided by plain-language
+verdicts, while an experienced modeller has profile likelihoods, several bootstraps, priors, model comparison and
+PEtab exchange to hand. The simulation and fitting engine is
+[libroadrunner_nitro](https://github.com/hsauro/libroadrunner_nitro).
+
+![Gannet's Fit workspace](docs/images/gannet.png)
+
+## What it does
+
+### Setting up a fit
+
+- **Model.** Write the model in Antimony in the built-in editor, or open an Antimony or SBML file. Errors are
+  shown as you type, and a quick simulation shows what the model does before you fit anything.
+- **Data.** Import a CSV or tab-separated file, or paste a table. Gannet guesses what each column is (time, a
+  measured quantity, an input such as a dose, a group, a standard deviation) and you can correct it.
+- **Connecting data to model.** Columns named like the model's quantities connect themselves. A column can also
+  be a quantity times a scale factor, plus a background, or an expression (S1 + S2), which covers data in
+  arbitrary units such as blots, plates and fluorescence.
+- **Experiments.** Several data sets, groups that differ in a parameter, conditions per data set (a dose, an
+  initial amount, or "unknown: estimate it"), changes during a run such as a washout, and systems that had
+  settled somewhere else before the experiment started.
+- **Measurement error.** From a column of standard deviations, or estimated: constant, proportional or combined,
+  relative to the data, or robust to outliers. Data can be compared on a log scale.
+
+### Fitting
+
+- **Multistart fits** with any number of starts, and a plot showing whether the starts agree on the best fit.
+- **Local optimizers:** trust-region least squares, Levenberg-Marquardt, L-BFGS-B and Nelder-Mead.
+  **Global searches** before the local fit: particle swarm, differential evolution and SHADE.
+- **Suggest** picks the parameters worth estimating from the data you have; ranges, log scales and starting
+  values are set in one grid.
+- **Priors** on any parameter, for what you already know from other measurements.
+- **Results** in plain words: every estimate with its 95% interval and a verdict (well determined, poorly
+  determined, lower or upper limit only, not determined), plus the statistics (AIC, AICc, BIC, fit quality per
+  data set) and correlations.
+
+### How sure is the answer?
+
+- **Profile likelihoods** for every parameter, the most reliable intervals, which show plainly when the data do
+  not bound a parameter on one side.
+- **Bootstrap**, in three kinds (parametric, residual and resampled), with one or more starts per replicate. The
+  results show as histograms, as a scatter of any two parameters, or as a grid of all pairs (a corner plot).
+- **Confidence and prediction bands** around the fitted curves, from the Fisher information or the bootstrap,
+  with or without the measurement noise.
+- **Predict** a new experiment, run longer or at a new dose, with its 95% band.
+
+### More than one model
+
+- **Alternative models** of the same data, as edits of the base model or as separate models, fitted side by
+  side and compared by AICc weights, likelihood-ratio tests for nested models, and a bootstrap of the choice.
+- **Ensemble predictions** that average the models by their weights, with a band that includes the
+  disagreement between them.
+- **Model search** over switches (reactions or parameters turned on or off) for the simplest model the data
+  support.
+
+### Sharing results
+
+- **Projects** are saved as a single file, and every fit is kept so you can compare runs or reuse one as a start.
+- **Reports** as a one-page HTML file with the estimates, statistics and plots, and a report of a model
+  comparison.
+- **Any plot** can be saved as a vector PDF or a high-resolution PNG, on white, ready for a paper or slides:
+  right-click the plot.
+- **PEtab** import and export (v1 and v2 import), for exchanging problems with pyPESTO, AMICI, Data2Dynamics
+  and other PEtab tools.
+
+### Finding your way
+
+- A start page with examples, a setup rail that says what each step is for, and step-by-step guides
+  ("I want to...") that can be turned off.
+- A command palette (Ctrl+K) that reaches every action.
+- Four themes: Slate, Charcoal, Frost and Paper.
+- A cookbook of tested recipes, `docs/manual/recipes.pdf`, from a first fit to model comparison.
+
+## Building and running
+
+Gannet is written in Rust with [egui](https://github.com/emilk/egui). It uses the engine from a local checkout of
+libroadrunner_nitro next to this folder (`../libroadrunner_nitro`).
+
+```
+cargo run -p gannet --release      # builds and starts target/release/gannet
+```
+
+A debug build (`cargo run -p gannet`) also works; the engine is optimised even then.
 
 ## Layout
 
 | Path | Contents |
 |------|----------|
-| `crates/calib-core` | No UI: demo problem (M0), fit job runner; later the project model and the compiler to the engine's `ProblemDef` |
-| `crates/calib-ui` | The calibration screens, drawn into a `Ui` the host provides |
-| `app` | Gannet, the standalone app: window, Setup / Fit switch, theme (program `gannet`) |
+| `crates/calib-core` | Everything except drawing: the project, the compiler to the engine's problem, fits, uncertainty, model comparison, PEtab, reports |
+| `crates/calib-ui` | The screens, drawn into an area the host program provides, so they can also be embedded in another egui app |
+| `app` | Gannet itself: the window, File menu, themes and model editor (program `gannet`) |
+| `docs/manual` | The cookbook (`recipes.tex`, `recipes.pdf`) and its figures |
+| `docs/examples` | Example models and data, with the scripts that made them |
+| `docs/usability` | Tasks and example files for usability sessions |
 
-The engine is used from the local checkout at `../libroadrunner_nitro` (a path
-dependency). egui 0.37, egui-elegance 0.21 and egui_plot 0.38 match Hwacha.
-
-## Build and run
-
-```
-cargo run -p gannet            # debug build (dependencies optimised)
-cargo run -p gannet --release  # target/release/gannet.exe
-```
-
-## Status
-
-M1 (level 0, end to end): Setup with Model (editor, errors, quick simulation),
-Data (CSV/TSV import or paste, roles guessed per column) and Connect data to model
-("Column S1 is S1", errors from a column or estimated); the Fit workspace with the
-parameter grid and its tools (Suggest, Set ranges, Use fitted as new start, ...),
-Quick/Thorough/Very thorough fits on worker threads, fit and residual plots,
-Fisher-based verdicts; projects saved as one `.calib` JSON file. File > Open
-example loads a complete project.
-
-M2 (levels 1 to 3): Input and Group columns (each distinct value is a run);
-conditions per data set ("same as the model", Change..., "unknown - estimate
-it") and per group; identical conditions merged so they share one simulation;
-"Before each run the system ... Values are read ..." (from the model's initial
-values, at rest with the inputs at 0, at rest under the run's conditions, or from
-a later start; at each time, at a fixed time, or at steady state); all
-measurement-error choices (from a column, estimated constant / proportional /
-combined, relative to the data with a weight multiplier, robust); each data set's
-share of the total error; dose-response plots on a log axis. File > Open example:
-dose response shows these.
-
-M3 (level 4 and uncertainty): a column can be its quantity exactly, times a scale
-factor, times a scale factor plus a background (per data set or shared by column
-name), or an expression (S1 + S2); data can be compared on a log scale. Results
-gain correlation notes and the correlation matrix; Uncertainty runs profile
-likelihoods (their verdicts replace the quick ones) and the bootstrap (parametric
-or resampled, with histograms); Predict extends a run in time or to a new dose
-with a 95% band from the Fisher information or the bootstrap; Runs keeps every
-fit (saved with the project) to compare or reuse as start values; Save report
-writes a one-page HTML report with inline plots.
-
-M4 (expert features): File > Import PEtab (v1 or v2; the model stays SBML, and
-anything that does not map onto the screens is listed) and Export PEtab (v1
-tables, model and YAML of the problem as built); the PEtab view shows those tables
-read-only; the command palette (Ctrl+K or Ctrl+Shift+P, or the Commands button)
-reaches every action, the host's included (open, save, examples, PEtab, themes).
+Specification: https://claude.ai/artifact/2UWUxfYeeVFwfM7epAp32E

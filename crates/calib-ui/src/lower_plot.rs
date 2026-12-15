@@ -302,7 +302,13 @@ fn corner(ui: &mut egui::Ui, st: &LowerState, r: &FitResult, b: &calib_core::Boo
     let ranges: Vec<(f64, f64)> = ps.iter().map(|p| range(&p.2)).collect();
     let gap = 2.0;
     let left = 56.0; // room for the left column's axis
-    let cell = ((ui.available_width() - GRID_LEFT - left - gap * n as f32) / n as f32).min((h - 60.0) / n as f32).max(80.0);
+    // the whole grid fits the area it is given: panels sized from the width and the height left after the axes
+    // (the left column's, the bottom row's 30) and the note under the grid; at least 24 points each, past which
+    // (very many parameters) the grid scrolls
+    let (bottom_axis, note, scrollbar) = (30.0, 40.0, 12.0);
+    let by_w = (ui.available_width() - GRID_LEFT - left - scrollbar - gap * n as f32) / n as f32;
+    let by_h = (h - bottom_axis - note - gap * n as f32) / n as f32;
+    let cell = by_w.min(by_h).max(24.0);
     egui::ScrollArea::both().id_salt("calib_corner_scroll").show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
         for i in 0..n {
@@ -314,6 +320,8 @@ fn corner(ui: &mut egui::Ui, st: &LowerState, r: &FitResult, b: &calib_core::Boo
                         let dark = ui.visuals().dark_mode;
                         let warn = ui.visuals().warn_fg_color;
                         let (bottom, first) = (alone || i == n - 1, alone || j == 0);
+                        // saved on its own, a panel is drawn at a readable size, whatever its size in the grid
+                        let cell = if alone { cell.max(220.0) } else { cell };
                         let w = cell + if first { left } else { 0.0 };
                         let hh = cell + if bottom { 30.0 } else { 0.0 };
                         let (xl, xh) = ranges[j];
@@ -329,7 +337,9 @@ fn corner(ui: &mut egui::Ui, st: &LowerState, r: &FitResult, b: &calib_core::Boo
                             let mut counts = vec![0usize; nb];
                             for x in &xs { counts[(((x - xl) / bw) as usize).min(nb - 1)] += 1; }
                             let bars: Vec<Bar> = counts.iter().enumerate().map(|(k, &m)| Bar::new(xl + (k as f64 + 0.5) * bw, m as f64).width(bw * 0.9)).collect();
-                            if first { pl = pl.y_axis_label("replicates"); }
+                            // the shape of each histogram is what counts here: no count numbers on the left axis,
+                            // which also kept them from running into the row below
+                            if first { pl = pl.y_axis_label("replicates").y_axis_formatter(|_, _| String::new()); }
                             pl.include_y(0.0).show(ui, |p| {
                                 p.bar_chart(BarChart::new(ps[i].0.clone(), bars).color(series_color(i, dark)));
                                 p.vline(VLine::new("best fit", ps[i].3).color(warn).width(1.5));
@@ -348,7 +358,7 @@ fn corner(ui: &mut egui::Ui, st: &LowerState, r: &FitResult, b: &calib_core::Boo
                     let shown = panel(ui, false);
                     let name = if i == j { format!("bootstrap-{}", ps[i].0) } else { format!("bootstrap-{}-{}", ps[i].0, ps[j].0) };
                     // saved on its own, at its size with both axes
-                    let alone = egui::vec2(cell + left + 16.0, cell + 46.0);
+                    let alone = egui::vec2(cell.max(220.0) + left + 16.0, cell.max(220.0) + 46.0);
                     shown.context_menu(|ui| {
                         for (label, pdf) in [("Save plot as PDF...", true), ("Save plot as PNG...", false)] {
                             if ui.button(label).clicked() { ui.close(); crate::export::save_as(ui.ctx(), alone, &name, pdf, &|ui| { panel(ui, true); }); }
