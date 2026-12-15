@@ -1,4 +1,4 @@
-# Release builds: macOS (Apple Silicon) as a .dmg holding Gannet.app, Linux (x86-64) as a .tar.gz, Windows (x86-64)
+# Release builds: macOS (Apple Silicon, macos-latest) as a .dmg holding Gannet.app, Linux (x86-64) as a .tar.gz, Windows (x86-64)
 # as a .zip, each with LICENSE and THIRD-PARTY-LICENSES.html, attached to the GitHub release of the tag.
 # Runs only when a version tag (v...) is pushed, or by hand (Actions > release > Run workflow, giving an existing
 # tag): never on ordinary pushes.
@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest   # Apple Silicon (macos-14 machines are retired)
             target: macos-arm64
           - os: ubuntu-22.04
             target: linux-x64
