@@ -10,11 +10,13 @@ edition = "2024"
 rust-version = "1.99"
 
 [workspace.dependencies]
-# The engine: the local checkout (D:\Documents\Rust\libroadrunner_nitro).
-roadrunner_nitro = { path = "../libroadrunner_nitro" }
-antimony = { package = "antimony-rs", path = "../libroadrunner_nitro/crates/antimony", features = ["sbml"] }
+# The engine, pinned to a commit of libroadrunner_nitro on GitHub, so a clone of Gannet builds on its own. To build
+# against a local checkout of the engine instead (to work on both), see "Working on the engine too" in README.md.
+# To move Gannet to a newer engine: change the three revs together, then run cargo update.
+roadrunner_nitro = { git = "https://github.com/hsauro/libroadrunner_nitro", rev = "95889b7" }
+antimony = { package = "antimony-rs", git = "https://github.com/hsauro/libroadrunner_nitro", rev = "95889b7", features = ["sbml"] }
 # The engine's SBML reader and writer (PEtab v2 period events on import)
-sbml-io = { path = "../libroadrunner_nitro/crates/sbml-io" }
+sbml-io = { git = "https://github.com/hsauro/libroadrunner_nitro", rev = "95889b7" }
 rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

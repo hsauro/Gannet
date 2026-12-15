@@ -80,14 +80,52 @@ PEtab exchange to hand. The simulation and fitting engine is
 
 ## Building and running
 
-Gannet is written in Rust with [egui](https://github.com/emilk/egui). It uses the engine from a local checkout of
-libroadrunner_nitro next to this folder (`../libroadrunner_nitro`).
+Gannet is written in Rust with [egui](https://github.com/emilk/egui). Everything it needs, the simulation and
+fitting engine [libroadrunner_nitro](https://github.com/hsauro/libroadrunner_nitro) included, is fetched by
+Cargo: cloning this repository is enough.
+
+**You need**
+
+- Rust 1.99 or newer, from [rustup](https://rustup.rs) (`rustup update` brings an older one up to date). On
+  Windows, rustup also asks for the Microsoft C++ build tools if they are missing.
+- Git, which Cargo uses to fetch the engine.
+- On Linux, the system libraries egui needs for its window. On Debian or Ubuntu:
+
+  ```
+  sudo apt-get install libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+  ```
+
+**Build and run**
 
 ```
-cargo run -p gannet --release      # builds and starts target/release/gannet
+git clone https://github.com/hsauro/Gannet.git
+cd Gannet
+cargo run -p gannet --release
 ```
 
-A debug build (`cargo run -p gannet`) also works; the engine is optimised even then.
+The first build downloads the engine (about 40 MB) and compiles everything, which takes several minutes; later
+builds take seconds. The program is then `target/release/gannet` (`gannet.exe` on Windows) and can be run
+directly. A debug build (`cargo run -p gannet`) also works: the engine is optimised even then.
+
+To try it, choose **Example: time course** on the start page, or open the files in `docs/examples` (a model and
+data at several noise levels); `docs/manual/recipes.pdf` walks through what to do next.
+
+**Which engine.** Gannet is built against one commit of libroadrunner_nitro, named in `Cargo.toml` (the three
+`rev = "..."` entries), so a clone always builds with the engine it was written for. To move to a newer engine,
+change the three revs together and run `cargo update`.
+
+**Working on the engine too.** To build Gannet against your own checkout of libroadrunner_nitro, so that changes
+to the engine show up at once, create `.cargo/config.toml` in the Gannet folder (git ignores it) with:
+
+```toml
+[patch."https://github.com/hsauro/libroadrunner_nitro"]
+roadrunner_nitro = { path = "../libroadrunner_nitro" }
+antimony-rs = { path = "../libroadrunner_nitro/crates/antimony" }
+sbml-io = { path = "../libroadrunner_nitro/crates/sbml-io" }
+```
+
+with the paths pointing at your checkout (absolute paths work too). `cargo tree -i roadrunner_nitro` shows which
+copy is in use.
 
 ## Layout
 
