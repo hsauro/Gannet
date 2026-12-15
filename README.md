@@ -78,6 +78,21 @@ PEtab exchange to hand. The simulation and fitting engine is
 - Four themes: Slate, Charcoal, Frost and Paper.
 - A cookbook of tested recipes, `docs/manual/recipes.pdf`, from a first fit to model comparison.
 
+## Download
+
+Ready-to-run programs are on the [releases page](https://github.com/hsauro/Gannet/releases):
+
+- **macOS (Apple Silicon):** `Gannet-<version>-macos-arm64.dmg`. Open it and drag Gannet onto Applications.
+  Gannet is not notarised by Apple, so the first time you open it macOS says it cannot verify the developer:
+  click **Done**, then open **System Settings > Privacy & Security**, scroll down to the message about Gannet,
+  click **Open Anyway** and confirm. After that it opens normally. (On macOS 14 and earlier, right-click Gannet,
+  choose **Open**, then **Open** again.)
+- **Windows:** `Gannet-<version>-windows-x64.zip`. Unzip it and run `gannet.exe`; no installation is needed.
+- **Linux (x86-64):** `Gannet-<version>-linux-x64.tar.gz`. Unpack it and run `./gannet`.
+
+Each download includes Gannet's licence and `THIRD-PARTY-LICENSES.html`, the licences of the libraries it is
+built from.
+
 ## Building and running
 
 Gannet is written in Rust with [egui](https://github.com/emilk/egui). Everything it needs, the simulation and

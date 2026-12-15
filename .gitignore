@@ -1,3 +1,6 @@
 /target
 *.pdb
 /.cargo/config.toml
+
+# generated for each release by the release workflow (cargo about)
+/THIRD-PARTY-LICENSES.html
