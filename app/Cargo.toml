@@ -1,12 +1,12 @@
 [package]
-name = "calib-app"
-description = "Standalone shell for the model calibration screens"
+name = "gannet"
+description = "Gannet: the standalone app for the model calibration screens"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "calib-app"
+name = "gannet"
 path = "src/main.rs"
 
 [dependencies]

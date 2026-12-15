@@ -1,4 +1,4 @@
-# Model calibration GUI: a UI-free core, the calibration screens, and a standalone shell.
+# Gannet, a model calibration GUI: a UI-free core, the calibration screens, and the standalone app.
 # Spec: https://claude.ai/artifact/2UWUxfYeeVFwfM7epAp32E
 [workspace]
 resolver = "3"

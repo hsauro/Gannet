@@ -1,4 +1,4 @@
-"""Make the linear-chain example for the Model Calibration app: a model file and a noisy data file.
+"""Make the linear-chain example for Gannet, the model calibration app: a model file and a noisy data file.
 
     $Xo -> S1 -> S2 -> S3 -> $X1, every step reversible mass action (8 rate constants).
     Xo = 10 and X1 = 5 are held fixed (boundary species); S1, S2 and S3 start at 0 and rise to a steady state.

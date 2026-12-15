@@ -1,15 +1,21 @@
-//! Standalone shell for the calibration screens: a window, the File menu, the theme, and the model editor. When
-//! the screens move into Hwacha, Hwacha plays this part (and supplies its own model editor).
+//! Gannet, the standalone app for the calibration screens: a window, the File menu, the theme, and the model
+//! editor. When the screens move into Hwacha, Hwacha plays this part (and supplies its own model editor).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use calib_core::Project;
 use elegance::Theme;
 use std::path::PathBuf;
 
+/// The app's name: the window's title, and the folder its settings live in.
+const APP: &str = "Gannet";
+/// Its name before 2026-12-14: settings saved under it are carried over on the first start.
+const OLD_APP: &str = "Model Calibration";
+
 fn main() -> eframe::Result<()> {
+    carry_over_settings();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Model Calibration")
+            .with_title(APP)
             .with_inner_size([1400.0, 880.0])
             .with_min_inner_size([1000.0, 620.0]),
         // the window's position and size are remembered between sessions (eframe's persistence, which also moves a
@@ -17,7 +23,21 @@ fn main() -> eframe::Result<()> {
         persist_window: true,
         ..Default::default()
     };
-    eframe::run_native("Model Calibration", options, Box::new(|_cc| Ok(Box::new(App::default()))))
+    eframe::run_native(APP, options, Box::new(|_cc| Ok(Box::new(App::default()))))
+}
+
+/// The first start as Gannet: copy the window state (eframe's app.ron) and the settings file saved under the old
+/// name, so the window opens where it was and the theme is kept. Nothing is copied over files already there.
+fn carry_over_settings() {
+    let copy = |from: Option<PathBuf>, to: Option<PathBuf>| {
+        let (Some(from), Some(to)) = (from, to) else { return };
+        if from.is_file() && !to.exists() {
+            if let Some(dir) = to.parent() { let _ = std::fs::create_dir_all(dir); }
+            let _ = std::fs::copy(&from, &to);
+        }
+    };
+    copy(eframe::storage_dir(OLD_APP).map(|d| d.join("app.ron")), eframe::storage_dir(APP).map(|d| d.join("app.ron")));
+    copy(settings_dir().map(|d| d.join("ModelCalibration").join("settings.txt")), settings_file());
 }
 
 struct App {
@@ -46,14 +66,16 @@ impl Default for App {
     }
 }
 
-/// The standalone app's own settings file (only the theme): in the user's settings folder, so it outlives the
-/// project and the session. None where no such folder is known.
-fn settings_file() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from)
+/// The user's settings folder. None where none is known.
+fn settings_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" })))?;
-    Some(base.join("ModelCalibration").join("settings.txt"))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" })))
 }
+
+/// The app's own settings file (the theme and the guides switch): in the user's settings folder, so it outlives
+/// the project and the session. None where no such folder is known.
+fn settings_file() -> Option<PathBuf> { Some(settings_dir()?.join(APP).join("settings.txt")) }
 
 /// The theme chosen last time, by name.
 fn load_theme() -> Option<usize> {
@@ -241,7 +263,7 @@ impl App {
 
     fn update_title(&mut self, ctx: &egui::Context) {
         let name = self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled".to_string(), |n| n.to_string_lossy().to_string());
-        let title = format!("{}{name} - Model Calibration", if self.calib.is_dirty() { "*" } else { "" });
+        let title = format!("{}{name} - {APP}", if self.calib.is_dirty() { "*" } else { "" });
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;

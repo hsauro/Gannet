@@ -1,4 +1,4 @@
-# Model Calibration - tasks
+# Gannet - tasks
 
 Thank you for trying the program. We are testing the program, not you: if something is hard, that is what we want to find. Please think aloud as you work, and say what you expect to happen before you click.
 

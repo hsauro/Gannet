@@ -260,18 +260,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "calib-app"
-version = "0.1.0"
-dependencies = [
- "calib-core",
- "calib-ui",
- "eframe",
- "egui",
- "egui-elegance",
- "rfd",
-]
-
-[[package]]
 name = "calib-core"
 version = "0.1.0"
 dependencies = [
@@ -1293,6 +1281,18 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gannet"
+version = "0.1.0"
+dependencies = [
+ "calib-core",
+ "calib-ui",
+ "eframe",
+ "egui",
+ "egui-elegance",
+ "rfd",
 ]
 
 [[package]]
