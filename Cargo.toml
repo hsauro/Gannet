@@ -8,6 +8,7 @@ members = ["crates/calib-core", "crates/calib-ui", "app"]
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.99"
+license = "MIT"
 
 [workspace.dependencies]
 # The engine, pinned to a commit of libroadrunner_nitro on GitHub, so a clone of Gannet builds on its own. To build

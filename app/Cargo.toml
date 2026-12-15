@@ -4,6 +4,7 @@ description = "Gannet: the standalone app for the model calibration screens"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "gannet"

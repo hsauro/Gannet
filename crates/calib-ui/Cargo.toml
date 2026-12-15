@@ -4,6 +4,7 @@ description = "Model calibration screens (egui + egui-elegance), embeddable in a
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 calib-core = { workspace = true }

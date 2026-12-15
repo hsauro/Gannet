@@ -139,3 +139,8 @@ copy is in use.
 | `docs/usability` | Tasks and example files for usability sessions |
 
 Specification: https://claude.ai/artifact/2UWUxfYeeVFwfM7epAp32E
+
+## Licence
+
+Gannet is released under the [MIT licence](LICENSE). Its engine, libroadrunner_nitro, is under the Apache
+Licence 2.0.
