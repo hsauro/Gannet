@@ -148,6 +148,14 @@ fn grid(n: usize, width: f32, h: f32, cols: usize) -> (usize, f32) {
 /// Room left of every grid row, so the left-hand plots' axis numbers and titles are not cut at the panel's edge.
 const GRID_LEFT: f32 = 14.0;
 
+/// Tick numbers for the small panels of a grid: none in the outer 8% of the axis, where they would run into the
+/// neighbouring panel's.
+fn edge_free(mark: egui_plot::GridMark, range: &std::ops::RangeInclusive<f64>) -> String {
+    let (lo, hi) = (*range.start(), *range.end());
+    let edge = 0.08 * (hi - lo);
+    if mark.value < lo + edge || mark.value > hi - edge { String::new() } else { num(mark.value) }
+}
+
 /// A small plot of the grid, locked or not.
 fn grid_plot<'a>(pl: Plot<'a>, st: &LowerState) -> Plot<'a> {
     if st.lock_plots { pl.allow_scroll(false).allow_zoom(false).allow_drag(false).allow_boxed_zoom(false) } else { pl }
@@ -285,13 +293,17 @@ fn corner(ui: &mut egui::Ui, st: &LowerState, r: &FitResult, b: &calib_core::Boo
     let c = &r.compiled;
     // per shown parameter: label, axis label, values on its axis, best fit on its axis
     let mut ps: Vec<(String, String, Vec<f64>, f64)> = vec![];
-    for v in b.params.iter().filter(|v| !st.hidden.contains(&v.free_index)) {
+    let shown: Vec<&calib_core::uncertainty::BootView> = b.params.iter().filter(|v| !st.hidden.contains(&v.free_index)).collect();
+    let logs: Vec<bool> = shown.iter().map(|v| c.free_param(v.free_index).log && !st.boot_linear).collect();
+    // short axis names: the parameter alone, the scale said once under the grid; only a mixed grid marks its log axes
+    let mixed = logs.iter().any(|&l| l) && !logs.iter().all(|&l| l);
+    for (v, &log) in shown.iter().zip(&logs) {
         let f = c.free_param(v.free_index);
-        let log = f.log && !st.boot_linear;
         let tx = |x: f64| if log { x.log10() } else { x };
-        ps.push((v.label.clone(), if log { format!("{} (log10)", v.label) } else { v.label.clone() },
+        ps.push((v.label.clone(), if log && mixed { format!("{} (log10)", v.label) } else { v.label.clone() },
                  v.values.iter().map(|&x| tx(x)).collect(), tx(f.unscale(r.summary.theta[v.free_index]))));
     }
+    let scale_note = if logs.iter().all(|&l| l) { " The axes are log10 of each value." } else if mixed { "" } else { " The axes are the values themselves." };
     let n = ps.len();
     if n < 2 { ui.weak("All pairs needs at least two parameters ticked in Parameters."); return; }
     let range = |xs: &[f64]| {
@@ -327,6 +339,8 @@ fn corner(ui: &mut egui::Ui, st: &LowerState, r: &FitResult, b: &calib_core::Boo
                         let (xl, xh) = ranges[j];
                         let mut pl = grid_plot(Plot::new(("calib_corner", i, j)), st).width(w).height(hh)
                             .show_axes([bottom, first]).y_axis_min_width(if first { left - 8.0 } else { 0.0 })
+                            // no numbers in the outer 8% of an axis, where they would run into the next panel's
+                            .x_axis_formatter(edge_free).y_axis_formatter(edge_free)
                             .include_x(xl).include_x(xh).set_margin_fraction(egui::vec2(0.0, 0.0));
                         if bottom { pl = pl.x_axis_label(ps[j].1.clone()); }
                         if i == j {
@@ -368,8 +382,8 @@ fn corner(ui: &mut egui::Ui, st: &LowerState, r: &FitResult, b: &calib_core::Boo
             });
         }
         ui.add_space(4.0);
-        ui.weak("Below the diagonal, one parameter against another, a dot per replicate: a tilted or curved cloud means \
-                 the two trade off against each other. On the diagonal, each parameter's own spread.");
+        ui.weak(format!("Below the diagonal, one parameter against another, a dot per replicate: a tilted or curved cloud means \
+                 the two trade off against each other. On the diagonal, each parameter's own spread.{scale_note}"));
     });
 }
 
